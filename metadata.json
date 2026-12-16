@@ -1,0 +1,6 @@
+{
+  "name": "FikLib — Digital Institutional Repository",
+  "description": "Platform penyimpanan, pengelolaan, pencarian, dan penyebaran karya ilmiah digital institusional (Fikri Library Repository).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
