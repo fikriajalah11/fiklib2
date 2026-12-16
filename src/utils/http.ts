@@ -48,7 +48,7 @@ export function extractApiError(
     res.status === 404 ||
     /page cannot be found|page could not be|not found/i.test(normalized)
   ) {
-    return 'Server backend FikLib tidak aktif di tautan ini (404). Jika membuka dari perangkat lain, gunakan tautan hasil Publish (bukan tautan pratinjau statis/Share) agar login dan database dapat berfungsi.';
+    return 'Endpoint backend FikLib tidak ditemukan (404). Pastikan server API aktif atau muat ulang halaman lalu coba kembali.';
   }
 
   if (res.status >= 500 || /bad gateway|service unavailable|gateway timeout/i.test(normalized)) {

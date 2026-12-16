@@ -1,22 +1,53 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const ROOT_DIR = process.cwd();
 
+export const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY
+);
+
+const DEFAULT_STORAGE_ROOT = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'fiklib-storage')
+  : path.join(ROOT_DIR, 'storage');
+
 export const PORT = Number(process.env.PORT) || 3000;
-export const DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || './storage/fiklib.db');
-export const STORAGE_DIR = path.resolve(ROOT_DIR, process.env.STORAGE_DIR || './storage/pdfs');
-export const AUDIO_STORAGE_DIR = path.resolve(ROOT_DIR, process.env.AUDIO_STORAGE_DIR || './storage/audio');
-export const COVER_STORAGE_DIR = path.resolve(ROOT_DIR, process.env.COVER_STORAGE_DIR || './storage/covers');
+export const DB_PATH = process.env.DB_PATH
+  ? path.resolve(ROOT_DIR, process.env.DB_PATH)
+  : path.join(DEFAULT_STORAGE_ROOT, 'fiklib.db');
+export const STORAGE_DIR = process.env.STORAGE_DIR
+  ? path.resolve(ROOT_DIR, process.env.STORAGE_DIR)
+  : path.join(DEFAULT_STORAGE_ROOT, 'pdfs');
+export const AUDIO_STORAGE_DIR = process.env.AUDIO_STORAGE_DIR
+  ? path.resolve(ROOT_DIR, process.env.AUDIO_STORAGE_DIR)
+  : path.join(DEFAULT_STORAGE_ROOT, 'audio');
+export const COVER_STORAGE_DIR = process.env.COVER_STORAGE_DIR
+  ? path.resolve(ROOT_DIR, process.env.COVER_STORAGE_DIR)
+  : path.join(DEFAULT_STORAGE_ROOT, 'covers');
 export const ADMIN_PASSCODE = (process.env.ADMIN_PASSCODE || '').trim();
 
-// Session signing key from environment, persisted locally so tokens survive server restarts
+// Session signing key from environment, persisted locally or derived consistently across serverless instances
 const SESSION_SECRET_FILE = path.resolve(path.dirname(DB_PATH), '.session-secret');
 
 function loadOrCreateSessionSecret(): string {
   const fromEnv = (process.env.SESSION_SECRET || '').trim();
   if (fromEnv) return fromEnv;
+
+  if (IS_SERVERLESS) {
+    const seedMaterial =
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+      process.env.VERCEL_URL ||
+      process.env.VERCEL_GIT_COMMIT_SHA ||
+      process.env.GEMINI_API_KEY ||
+      'fiklib-serverless-session-key';
+    return crypto
+      .createHash('sha256')
+      .update(`fiklib::session::${seedMaterial}`)
+      .digest('hex');
+  }
+
   try {
     fs.mkdirSync(path.dirname(SESSION_SECRET_FILE), { recursive: true });
     if (fs.existsSync(SESSION_SECRET_FILE)) {

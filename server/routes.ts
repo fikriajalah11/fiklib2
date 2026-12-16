@@ -17,6 +17,7 @@ import {
   ADMIN_PASSCODE,
   AUDIO_STORAGE_DIR,
   COVER_STORAGE_DIR,
+  IS_SERVERLESS,
   STORAGE_DIR,
   resolveSafeAudioPath,
   resolveSafeCoverPath,
@@ -3206,21 +3207,23 @@ export function registerApiRoutes(app: express.Application): void {
   }
 
   // Background upgrade for seeded audiobooks so placeholder sine tones become real Indonesian spoken narration
-  setTimeout(() => {
-    void (async () => {
-      if (!process.env.GEMINI_API_KEY) return;
-      const seededRows = db
-        .prepare("SELECT * FROM audiobooks WHERE id IN ('ab-001', 'ab-002', 'ab-003')")
-        .all() as AudiobookRow[];
-      for (const item of seededRows) {
-        try {
-          await ensureAudiobookSpeechReady(item);
-        } catch (err) {
-          console.error(`Gagal meningkatkan narasi audio ${item.id}:`, err);
+  if (!IS_SERVERLESS) {
+    setTimeout(() => {
+      void (async () => {
+        if (!process.env.GEMINI_API_KEY) return;
+        const seededRows = db
+          .prepare("SELECT * FROM audiobooks WHERE id IN ('ab-001', 'ab-002', 'ab-003')")
+          .all() as AudiobookRow[];
+        for (const item of seededRows) {
+          try {
+            await ensureAudiobookSpeechReady(item);
+          } catch (err) {
+            console.error(`Gagal meningkatkan narasi audio ${item.id}:`, err);
+          }
         }
-      }
-    })();
-  }, 350);
+      })();
+    }, 350);
+  }
 
   function hydrateAudiobooks(rows: AudiobookRow[], userId?: string) {
     const getHistory = userId
