@@ -1,4 +1,5 @@
 import express from 'express';
+import { hydrateAccountsFromRequest } from './accountVault.ts';
 import { initializeDatabase } from './db.ts';
 import { registerApiRoutes } from './routes.ts';
 
@@ -18,6 +19,11 @@ export function createExpressApp(): express.Express {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true }));
+
+  app.use('/api', (req, _res, next) => {
+    hydrateAccountsFromRequest(req);
+    next();
+  });
 
   registerApiRoutes(app);
 

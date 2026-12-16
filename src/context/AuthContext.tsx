@@ -52,13 +52,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshSetupStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/setup-status', {
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-      });
-      const { data } = await safeParseJson<SetupStatus>(res);
-      if (res.ok && data) {
-        setSetupStatus(data);
+      const [statusRes, sessionRes] = await Promise.all([
+        fetch('/api/auth/setup-status', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        }),
+        fetch('/api/auth/session', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        }),
+      ]);
+
+      const { data: statusData } = await safeParseJson<SetupStatus>(statusRes);
+      if (statusRes.ok && statusData) {
+        setSetupStatus(statusData);
+      }
+
+      const { data: sessionData } = await safeParseJson<{
+        authenticated?: boolean;
+        user?: User | null;
+        token?: string | null;
+      }>(sessionRes);
+      if (sessionRes.ok && sessionData?.authenticated && sessionData.user && sessionData.token) {
+        setUser(sessionData.user);
+        setToken(sessionData.token);
       }
     } catch {
       // Ignore transient network errors on initial check
@@ -253,6 +270,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(() => {
     setToken(null);
     setUser(null);
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    }).catch(() => {
+      // Ignore network errors when clearing session cookie
+    });
   }, []);
 
   return (

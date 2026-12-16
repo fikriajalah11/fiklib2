@@ -38,10 +38,8 @@ function loadOrCreateSessionSecret(): string {
   if (IS_SERVERLESS) {
     const seedMaterial =
       process.env.VERCEL_PROJECT_PRODUCTION_URL ||
-      process.env.VERCEL_URL ||
-      process.env.VERCEL_GIT_COMMIT_SHA ||
       process.env.GEMINI_API_KEY ||
-      'fiklib-serverless-session-key';
+      'fiklib-vercel-persistent-secret';
     return crypto
       .createHash('sha256')
       .update(`fiklib::session::${seedMaterial}`)

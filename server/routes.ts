@@ -4,7 +4,14 @@ import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import multer from 'multer';
 import {
+  clearSessionCookie,
+  recordLocalUserMutation,
+  setSessionCookie,
+  syncAccountVaultCookie,
+} from './accountVault.ts';
+import {
   type AuthenticatedRequest,
+  extractSessionToken,
   getSetupStatus,
   hashPassword,
   optionalAuth,
@@ -24,6 +31,7 @@ import {
   resolveSafePdfPath,
 } from './config.ts';
 import { db } from './db.ts';
+import { hydrateUsersFromSupabase, syncUserToSupabase } from './supabaseUsers.ts';
 import {
   type TtsVoiceName,
   VALID_TTS_VOICES,
@@ -449,11 +457,33 @@ export function registerApiRoutes(app: express.Application): void {
   // ─────────────────────────────────────────────────────────────
   // AUTHENTICATION & PROFILE
   // ─────────────────────────────────────────────────────────────
-  router.get('/auth/setup-status', (_req: Request, res: Response) => {
+  router.get('/auth/setup-status', async (req: Request, res: Response) => {
+    await hydrateUsersFromSupabase();
+    syncAccountVaultCookie(req, res);
     res.json(getSetupStatus());
   });
 
-  router.post('/auth/claim-admin', (req: Request, res: Response) => {
+  router.get('/auth/session', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+    if (!req.user) {
+      await hydrateUsersFromSupabase();
+    }
+    const token = req.user ? extractSessionToken(req) || signSessionToken(req.user.id) : null;
+    if (req.user) {
+      syncAccountVaultCookie(req, res);
+    }
+    res.json({
+      authenticated: Boolean(req.user),
+      user: req.user ?? null,
+      token,
+    });
+  });
+
+  router.post('/auth/logout', (req: Request, res: Response) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  router.post('/auth/claim-admin', async (req: Request, res: Response) => {
     const { name, email, password, passcode } = req.body ?? {};
     if (typeof name !== 'string' || name.trim().length < 2) {
       res.status(400).json({ error: 'Nama administrator minimal 2 karakter.' });
@@ -474,6 +504,8 @@ export function registerApiRoutes(app: express.Application): void {
         return;
       }
     }
+
+    await hydrateUsersFromSupabase(true);
 
     const cleanEmail = email.trim().toLowerCase();
     const userId = `usr-${crypto.randomUUID()}`;
@@ -505,12 +537,28 @@ export function registerApiRoutes(app: express.Application): void {
 
     try {
       claimTx();
+      recordLocalUserMutation(cleanEmail);
       const user = db
         .prepare(
           'SELECT id, name, email, role, affiliation, department, member_number, status, created_at FROM users WHERE id = ?'
         )
-        .get(userId);
+        .get(userId) as {
+          id: string;
+          name: string;
+          email: string;
+          role: 'admin' | 'user';
+          affiliation: string;
+          department: string;
+          member_number: string;
+          status: 'active' | 'suspended';
+          created_at: string;
+        };
+
+      await syncUserToSupabase({ ...user, password_hash: passwordHash }, password);
+
       const token = signSessionToken(userId);
+      setSessionCookie(req, res, token);
+      syncAccountVaultCookie(req, res);
       res.status(201).json({ token, user });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -528,7 +576,7 @@ export function registerApiRoutes(app: express.Application): void {
     }
   });
 
-  router.post('/auth/register', (req: Request, res: Response) => {
+  router.post('/auth/register', async (req: Request, res: Response) => {
     try {
       const { name, email, password, affiliation, department } = req.body ?? {};
       if (typeof name !== 'string' || name.trim().length < 2) {
@@ -543,6 +591,8 @@ export function registerApiRoutes(app: express.Application): void {
         res.status(400).json({ error: 'Kata sandi minimal 8 karakter.' });
         return;
       }
+
+      await hydrateUsersFromSupabase();
 
       const cleanEmail = email.trim().toLowerCase();
       const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
@@ -572,12 +622,29 @@ export function registerApiRoutes(app: express.Application): void {
         now
       );
 
+      recordLocalUserMutation(cleanEmail);
+
       const user = db
         .prepare(
           'SELECT id, name, email, role, affiliation, department, member_number, status, created_at FROM users WHERE id = ?'
         )
-        .get(userId);
+        .get(userId) as {
+          id: string;
+          name: string;
+          email: string;
+          role: 'admin' | 'user';
+          affiliation: string;
+          department: string;
+          member_number: string;
+          status: 'active' | 'suspended';
+          created_at: string;
+        };
+
+      await syncUserToSupabase({ ...user, password_hash: passwordHash }, password);
+
       const token = signSessionToken(userId);
+      setSessionCookie(req, res, token);
+      syncAccountVaultCookie(req, res);
       res.status(201).json({ token, user });
     } catch (err) {
       console.error('Register error:', err);
@@ -585,7 +652,7 @@ export function registerApiRoutes(app: express.Application): void {
     }
   });
 
-  router.post('/auth/login', (req: Request, res: Response) => {
+  router.post('/auth/login', async (req: Request, res: Response) => {
     try {
       const { email, password } = req.body ?? {};
       if (
@@ -599,13 +666,24 @@ export function registerApiRoutes(app: express.Application): void {
       }
 
       const cleanEmail = email.trim().toLowerCase();
-      const row = db
+      let row = db
         .prepare(
           'SELECT id, name, email, password_hash, role, affiliation, department, member_number, status, created_at FROM users WHERE email = ?'
         )
         .get(cleanEmail) as
         | (Record<string, unknown> & { password_hash: string; status: string; id: string })
         | undefined;
+
+      if (!row) {
+        await hydrateUsersFromSupabase(true);
+        row = db
+          .prepare(
+            'SELECT id, name, email, password_hash, role, affiliation, department, member_number, status, created_at FROM users WHERE email = ?'
+          )
+          .get(cleanEmail) as
+          | (Record<string, unknown> & { password_hash: string; status: string; id: string })
+          | undefined;
+      }
 
       if (!row || !verifyPassword(password, row.password_hash)) {
         res.status(401).json({ error: 'Email atau kata sandi salah.' });
@@ -618,6 +696,8 @@ export function registerApiRoutes(app: express.Application): void {
 
       const { password_hash: _removed, ...user } = row;
       const token = signSessionToken(row.id);
+      setSessionCookie(req, res, token);
+      syncAccountVaultCookie(req, res);
       res.json({ token, user });
     } catch (err) {
       console.error('Login error:', err);
@@ -629,7 +709,7 @@ export function registerApiRoutes(app: express.Application): void {
     res.json({ user: req.user });
   });
 
-  router.patch('/auth/profile', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  router.patch('/auth/profile', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { name, affiliation, department, currentPassword, newPassword } = req.body ?? {};
     const userId = req.user!.id;
 
@@ -638,6 +718,7 @@ export function registerApiRoutes(app: express.Application): void {
       return;
     }
 
+    let nextPasswordForSync: string | undefined;
     if (newPassword) {
       if (typeof newPassword !== 'string' || newPassword.length < 8) {
         res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
@@ -651,6 +732,7 @@ export function registerApiRoutes(app: express.Application): void {
         return;
       }
       const nextHash = hashPassword(newPassword);
+      nextPasswordForSync = newPassword;
       db.prepare(
         'UPDATE users SET name = ?, affiliation = ?, department = ?, password_hash = ? WHERE id = ?'
       ).run(
@@ -671,10 +753,27 @@ export function registerApiRoutes(app: express.Application): void {
 
     const updated = db
       .prepare(
-        'SELECT id, name, email, role, affiliation, department, member_number, status, created_at FROM users WHERE id = ?'
+        'SELECT id, name, email, password_hash, role, affiliation, department, member_number, status, created_at FROM users WHERE id = ?'
       )
-      .get(userId);
-    res.json({ user: updated });
+      .get(userId) as {
+        id: string;
+        name: string;
+        email: string;
+        password_hash: string;
+        role: 'admin' | 'user';
+        affiliation: string;
+        department: string;
+        member_number: string;
+        status: 'active' | 'suspended';
+        created_at: string;
+      };
+
+    recordLocalUserMutation(updated.email);
+    await syncUserToSupabase(updated, nextPasswordForSync);
+    syncAccountVaultCookie(req, res);
+
+    const { password_hash: _hidden, ...publicUser } = updated;
+    res.json({ user: publicUser });
   });
 
   // ─────────────────────────────────────────────────────────────
@@ -2174,7 +2273,8 @@ export function registerApiRoutes(app: express.Application): void {
   });
 
   // Admin Users Management
-  router.get('/admin/users', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  router.get('/admin/users', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    await hydrateUsersFromSupabase();
     const users = db
       .prepare(
         `SELECT u.id, u.name, u.email, u.role, u.affiliation, u.department, u.member_number, u.status, u.created_at,
@@ -2188,7 +2288,7 @@ export function registerApiRoutes(app: express.Application): void {
     res.json({ users });
   });
 
-  router.patch('/admin/users/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  router.patch('/admin/users/:id', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     const targetId = req.params.id;
     const { role, status } = req.body ?? {};
 
@@ -2217,10 +2317,27 @@ export function registerApiRoutes(app: express.Application): void {
     db.prepare('UPDATE users SET role = ?, status = ? WHERE id = ?').run(nextRole, nextStatus, targetId);
     const updated = db
       .prepare(
-        'SELECT id, name, email, role, affiliation, department, member_number, status, created_at FROM users WHERE id = ?'
+        'SELECT id, name, email, password_hash, role, affiliation, department, member_number, status, created_at FROM users WHERE id = ?'
       )
-      .get(targetId);
-    res.json({ user: updated });
+      .get(targetId) as {
+        id: string;
+        name: string;
+        email: string;
+        password_hash: string;
+        role: 'admin' | 'user';
+        affiliation: string;
+        department: string;
+        member_number: string;
+        status: 'active' | 'suspended';
+        created_at: string;
+      };
+
+    recordLocalUserMutation(updated.email);
+    await syncUserToSupabase(updated);
+    syncAccountVaultCookie(req, res);
+
+    const { password_hash: _hidden, ...publicUser } = updated;
+    res.json({ user: publicUser });
   });
 
   // ─────────────────────────────────────────────────────────────

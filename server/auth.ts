@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { SESSION_COOKIE_NAME, parseCookies } from './accountVault.ts';
 import { ADMIN_PASSCODE, SESSION_SECRET } from './config.ts';
 import { db } from './db.ts';
 
@@ -88,10 +89,20 @@ export function getSetupStatus(): { adminClaimed: boolean; hasEnvPasscode: boole
   };
 }
 
-function extractBearerUser(req: Request): AuthUser | null {
+export function extractSessionToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const fromCookie = cookies[SESSION_COOKIE_NAME];
+  return fromCookie && fromCookie.trim() ? fromCookie.trim() : null;
+}
+
+function extractBearerUser(req: Request): AuthUser | null {
+  const token = extractSessionToken(req);
+  if (!token) return null;
   const payload = verifySessionToken(token);
   if (!payload) return null;
 
