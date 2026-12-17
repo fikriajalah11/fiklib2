@@ -39,6 +39,14 @@ import {
   generateSummaryNarrationWav,
   isPlaceholderToneWav,
 } from './audioGenerator.ts';
+import {
+  buildCollectionReadingText,
+  ensurePdfExistsCheck,
+  getRichCollectionSections,
+} from './collectionContent.ts';
+import { writeSamplePdfFile } from './pdfGenerator.ts';
+import { inspectPopupUrl, searchYouTubeVideos } from './popupHelper.ts';
+import { runViccBotChat } from './viccbot.ts';
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -987,11 +995,6 @@ export function registerApiRoutes(app: express.Application): void {
       return;
     }
 
-    if (row.collection_mode === 'physical' || !row.pdf_filename) {
-      res.status(400).json({ error: 'Koleksi fisik ini tidak memiliki dokumen digital untuk dibaca/diunduh.' });
-      return;
-    }
-
     const isOwnerOrAdmin =
       req.user && (req.user.role === 'admin' || req.user.id === row.submitted_by);
     if (row.status !== 'published' && !isOwnerOrAdmin) {
@@ -1004,7 +1007,51 @@ export function registerApiRoutes(app: express.Application): void {
       return;
     }
 
-    const safePath = resolveSafePdfPath(row.pdf_filename);
+    let filename = row.pdf_filename || `${row.id.toLowerCase()}.pdf`;
+    let safePath = resolveSafePdfPath(filename);
+
+    // Self-heal missing or corrupted PDF files for seeded/readable collections so every book & document opens cleanly
+    if (!safePath || !ensurePdfExistsCheck(safePath)) {
+      const fallbackFilename = `${row.id.toLowerCase()}.pdf`;
+      const fallbackPath = resolveSafePdfPath(fallbackFilename);
+      if (fallbackPath) {
+        const authors = (
+          db
+            .prepare(
+              `SELECT a.name FROM authors a
+               JOIN collection_authors ca ON ca.author_id = a.id
+               WHERE ca.collection_id = ?
+               ORDER BY ca.author_order ASC`
+            )
+            .all(row.id) as { name: string }[]
+        ).map((a) => a.name);
+
+        const regeneratedSize = writeSamplePdfFile(fallbackPath, {
+          id: row.id,
+          title: row.dc_title,
+          authors,
+          docType: row.dc_type,
+          year: row.dc_date,
+          publisher: row.dc_publisher,
+          abstract: row.dc_description,
+          identifier: row.dc_identifier,
+          keywords: row.keywords,
+          classificationNumber: row.classification_number,
+          shelfLocation: row.shelf_location,
+        });
+        filename = fallbackFilename;
+        safePath = fallbackPath;
+        db.prepare(
+          'UPDATE collections SET pdf_filename = ?, pdf_original_name = ?, pdf_size = ?, allow_download = 1 WHERE id = ?'
+        ).run(
+          filename,
+          row.pdf_original_name || `${row.id}_${row.dc_type.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`,
+          regeneratedSize,
+          row.id
+        );
+      }
+    }
+
     if (!safePath || !fs.existsSync(safePath)) {
       res.status(404).json({ error: 'Berkas PDF tidak tersedia di storage server.' });
       return;
@@ -1028,6 +1075,208 @@ export function registerApiRoutes(app: express.Application): void {
       `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`
     );
     res.sendFile(safePath);
+  });
+
+  router.get('/collections/:id/reading-content', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+    const row = db.prepare('SELECT * FROM collections WHERE id = ?').get(req.params.id) as
+      | CollectionRow
+      | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Koleksi tidak ditemukan.' });
+      return;
+    }
+
+    const isOwnerOrAdmin =
+      req.user && (req.user.role === 'admin' || req.user.id === row.submitted_by);
+    if (row.status !== 'published' && !isOwnerOrAdmin) {
+      res.status(403).json({ error: 'Koleksi belum dipublikasikan.' });
+      return;
+    }
+
+    const authors = (
+      db
+        .prepare(
+          `SELECT a.name FROM authors a
+           JOIN collection_authors ca ON ca.author_id = a.id
+           WHERE ca.collection_id = ?
+           ORDER BY ca.author_order ASC`
+        )
+        .all(row.id) as { name: string }[]
+    ).map((a) => a.name);
+
+    const sections = getRichCollectionSections({
+      id: row.id,
+      title: row.dc_title,
+      docType: row.dc_type,
+      description: row.dc_description,
+      authors,
+      keywords: row.keywords,
+    });
+
+    const abstractScript = buildCollectionReadingText({
+      id: row.id,
+      title: row.dc_title,
+      docType: row.dc_type,
+      authors,
+      year: row.dc_date,
+      publisher: row.dc_publisher,
+      description: row.dc_description,
+      keywords: row.keywords,
+      mode: 'abstract',
+    });
+
+    const contentScript = buildCollectionReadingText({
+      id: row.id,
+      title: row.dc_title,
+      docType: row.dc_type,
+      authors,
+      year: row.dc_date,
+      publisher: row.dc_publisher,
+      description: row.dc_description,
+      keywords: row.keywords,
+      mode: 'content',
+    });
+
+    const fullScript = buildCollectionReadingText({
+      id: row.id,
+      title: row.dc_title,
+      docType: row.dc_type,
+      authors,
+      year: row.dc_date,
+      publisher: row.dc_publisher,
+      description: row.dc_description,
+      keywords: row.keywords,
+      mode: 'both',
+    });
+
+    res.json({
+      id: row.id,
+      title: row.dc_title,
+      docType: row.dc_type,
+      collection_mode: row.collection_mode,
+      authors,
+      year: row.dc_date,
+      publisher: row.dc_publisher,
+      abstract: row.dc_description,
+      keywords: row.keywords,
+      sections,
+      abstractScript,
+      contentScript,
+      fullScript,
+    });
+  });
+
+  const collectionTtsLocks = new Map<string, Promise<void>>();
+
+  router.get('/collections/:id/tts', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const row = db.prepare('SELECT * FROM collections WHERE id = ?').get(req.params.id) as
+      | CollectionRow
+      | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Koleksi tidak ditemukan.' });
+      return;
+    }
+
+    const isOwnerOrAdmin =
+      req.user && (req.user.role === 'admin' || req.user.id === row.submitted_by);
+    if (row.status !== 'published' && !isOwnerOrAdmin) {
+      res.status(403).json({ error: 'Koleksi belum dipublikasikan.' });
+      return;
+    }
+
+    const rawMode = typeof req.query.mode === 'string' ? req.query.mode.trim() : 'both';
+    const mode: 'abstract' | 'content' | 'both' =
+      rawMode === 'abstract' || rawMode === 'content' ? rawMode : 'both';
+
+    const cacheFilename = `col-${row.id.replace(/[^a-zA-Z0-9_-]/g, '_')}-${mode}.wav`;
+    const cachePath = resolveSafeAudioPath(cacheFilename);
+    if (!cachePath) {
+      res.status(400).json({ error: 'Nama berkas audio tidak valid.' });
+      return;
+    }
+
+    if (!fs.existsSync(cachePath) || isPlaceholderToneWav(cachePath)) {
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: 'Layanan suara server belum aktif.' });
+        return;
+      }
+
+      const lockKey = `${row.id}:${mode}`;
+      let pending = collectionTtsLocks.get(lockKey);
+      if (!pending) {
+        pending = (async () => {
+          const authors = (
+            db
+              .prepare(
+                `SELECT a.name FROM authors a
+                 JOIN collection_authors ca ON ca.author_id = a.id
+                 WHERE ca.collection_id = ?
+                 ORDER BY ca.author_order ASC`
+              )
+              .all(row.id) as { name: string }[]
+          ).map((a) => a.name);
+
+          const scriptText = buildCollectionReadingText({
+            id: row.id,
+            title: row.dc_title,
+            docType: row.dc_type,
+            authors,
+            year: row.dc_date,
+            publisher: row.dc_publisher,
+            description: row.dc_description,
+            keywords: row.keywords,
+            mode,
+          }).slice(0, 3600);
+
+          await generateSummaryNarrationWav({
+            destPath: cachePath,
+            scriptText,
+            voice: 'Charon',
+          });
+        })().finally(() => {
+          collectionTtsLocks.delete(lockKey);
+        });
+        collectionTtsLocks.set(lockKey, pending);
+      }
+
+      try {
+        await pending;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal membuat narasi suara koleksi.';
+        res.status(502).json({ error: msg });
+        return;
+      }
+    }
+
+    if (!fs.existsSync(cachePath)) {
+      res.status(404).json({ error: 'Audio koleksi belum tersedia.' });
+      return;
+    }
+
+    const stat = fs.statSync(cachePath);
+    const totalSize = stat.size;
+    const range = req.headers.range;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : totalSize - 1;
+      if (Number.isNaN(start) || start < 0 || start >= totalSize || end >= totalSize || start > end) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fs.createReadStream(cachePath, { start, end }).pipe(res);
+    } else {
+      res.status(200);
+      res.setHeader('Content-Length', String(totalSize));
+      fs.createReadStream(cachePath).pipe(res);
+    }
   });
 
   router.get('/authors', (_req: Request, res: Response) => {
@@ -1120,6 +1369,15 @@ export function registerApiRoutes(app: express.Application): void {
       )
       .all(uid) as Array<Record<string, unknown>>;
 
+    const popularRows = db
+      .prepare(
+        `SELECT * FROM collections
+         WHERE status = 'published'
+         ORDER BY (loans_count * 4 + downloads_count * 2 + views_count) DESC
+         LIMIT 6`
+      )
+      .all() as CollectionRow[];
+
     res.json({
       summary: {
         activeLoans,
@@ -1130,6 +1388,7 @@ export function registerApiRoutes(app: express.Application): void {
         unreadNotifications,
       },
       recentLoans: hydrateLoans(recentLoans),
+      popularRecommendations: hydrateCollections(popularRows, uid),
     });
   });
 
@@ -3263,6 +3522,7 @@ export function registerApiRoutes(app: express.Application): void {
       narrator: row.narrator,
       category: row.category,
       description: row.description,
+      collectionId: row.collection_id,
       collectionTitle,
       collectionAbstract,
     });
@@ -4136,6 +4396,72 @@ export function registerApiRoutes(app: express.Application): void {
         updated_at: now,
       },
     });
+  });
+
+  // =========================================================================
+  // VICCBOT — AI PUSTAKAWAN MULTIBAHASA & BAHASA GAUL
+  // =========================================================================
+  router.post('/viccbot/chat', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!message) {
+      res.status(400).json({ error: 'Pesan pertanyaan untuk ViccBot tidak boleh kosong.' });
+      return;
+    }
+    if (message.length > 2000) {
+      res.status(400).json({ error: 'Pesan maksimal 2000 karakter.' });
+      return;
+    }
+
+    const history = Array.isArray(req.body?.history) ? req.body.history : [];
+
+    try {
+      const result = await runViccBotChat({
+        message,
+        history,
+        user: req.user
+          ? {
+              id: req.user.id,
+              name: req.user.name,
+              role: req.user.role,
+              email: req.user.email,
+            }
+          : null,
+      });
+      res.json(result);
+    } catch (err) {
+      console.error('ViccBot chat error:', err);
+      const errMsg = err instanceof Error ? err.message : 'ViccBot sedang mengalami gangguan.';
+      res.status(502).json({ error: errMsg });
+    }
+  });
+
+  // =========================================================================
+  // POP-UP UNIVERSAL APP & YOUTUBE BROWSER HELPERS
+  // =========================================================================
+  router.get('/popup/youtube', async (req: Request, res: Response) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 160) : '';
+    try {
+      const result = await searchYouTubeVideos(q);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal memuat daftar video YouTube.';
+      res.status(502).json({ error: msg, videos: [] });
+    }
+  });
+
+  router.get('/popup/inspect', async (req: Request, res: Response) => {
+    const url = typeof req.query.url === 'string' ? req.query.url.trim().slice(0, 1000) : '';
+    if (!url) {
+      res.status(400).json({ error: 'Parameter url wajib diisi.' });
+      return;
+    }
+    try {
+      const info = await inspectPopupUrl(url);
+      res.json(info);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Alamat web tidak valid atau tidak dapat dijangkau.';
+      res.status(400).json({ error: msg });
+    }
   });
 
   app.use('/api', router);

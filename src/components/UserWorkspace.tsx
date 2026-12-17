@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Eye,
   FilePlus2,
   Headphones,
   Heart,
@@ -19,8 +20,10 @@ import {
   Play,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   User as UserIcon,
+  Volume2,
   XCircle,
 } from 'lucide-react';
 import { useAccessibility } from '../context/AccessibilityContext';
@@ -108,6 +111,8 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
     isPlayingAudio,
     playAudiobook,
     announce,
+    speakText,
+    ttsSupported,
   } = useAccessibility();
 
   const [activeMenu, setActiveMenu] = useState<UserMenu>('dashboard');
@@ -122,6 +127,7 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
     unreadNotifications: 0,
   });
   const [recentLoans, setRecentLoans] = useState<LoanRecord[]>([]);
+  const [popularRecommendations, setPopularRecommendations] = useState<CollectionItem[]>([]);
   const [loans, setLoans] = useState<LoanRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [policy, setPolicy] = useState<LoanPolicy | null>(null);
@@ -200,6 +206,7 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
         const d = await dashRes.json();
         if (d.summary) setSummary(d.summary);
         setRecentLoans(d.recentLoans || []);
+        setPopularRecommendations(d.popularRecommendations || []);
       }
       if (loansRes.ok) {
         const l = await loansRes.json();
@@ -496,9 +503,9 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
   ];
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row bg-[var(--fl-bg)] text-[var(--fl-ink)]">
+    <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row bg-transparent text-[var(--fl-ink)]">
       {/* Minimalist Sidebar */}
-      <aside className="w-full lg:w-64 bg-[var(--fl-surface-alt)] border-b lg:border-b-0 lg:border-r border-[var(--fl-border)] shrink-0 flex flex-col justify-between">
+      <aside className="w-full lg:w-64 bg-[var(--fl-surface-alt)] border-b lg:border-b-0 lg:border-r border-[var(--fl-border)] shrink-0 flex flex-col">
         <div className="p-4 space-y-5">
           <div className="bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-xl p-4 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -558,33 +565,33 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
               );
             })}
           </nav>
-        </div>
 
-        <div className="hidden lg:block p-4 border-t border-[var(--fl-border)] space-y-2">
-          <button
-            type="button"
-            onClick={() => setIsPanelOpen(true)}
-            className="w-full min-h-[40px] flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--fl-ink)] bg-[var(--fl-surface)] hover:bg-[var(--fl-surface-hover)] border border-[var(--fl-border)] rounded-lg transition-colors"
-          >
-            <Accessibility className="w-4 h-4 text-[var(--fl-accent-text)]" aria-hidden="true" />
-            Tema &amp; Aksesibilitas
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              logout();
-              onLoggedOut();
-            }}
-            className="w-full min-h-[40px] flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-err-fg)] hover:bg-[var(--fl-surface)] rounded-lg transition-colors"
-          >
-            <LogOut className="w-4 h-4" aria-hidden="true" />
-            Keluar Akun
-          </button>
+          <div className="hidden lg:block pt-4 border-t border-[var(--fl-border)] space-y-2">
+            <button
+              type="button"
+              onClick={() => setIsPanelOpen(true)}
+              className="w-full min-h-[40px] flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--fl-ink)] bg-[var(--fl-surface)] hover:bg-[var(--fl-surface-hover)] border border-[var(--fl-border)] rounded-lg transition-colors"
+            >
+              <Accessibility className="w-4 h-4 text-[var(--fl-accent-text)]" aria-hidden="true" />
+              Tema &amp; Aksesibilitas
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                logout();
+                onLoggedOut();
+              }}
+              className="w-full min-h-[40px] flex items-center gap-2 px-3 py-2 text-xs font-semibold text-[var(--fl-err-fg)] bg-[var(--fl-surface)] hover:bg-[var(--fl-err-bg)] border border-[var(--fl-err-border)] rounded-lg transition-colors"
+            >
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              Keluar Akun
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 p-4 sm:p-8 space-y-6">
+      <div className="flex-1 min-w-0 p-4 sm:p-8 pb-24 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--fl-border)] pb-5">
           <div>
             <p className="text-xs text-[var(--fl-ink-subtle)]">
@@ -619,10 +626,10 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                 logout();
                 onLoggedOut();
               }}
-              className="lg:hidden min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--fl-err-fg)] border border-[var(--fl-border)] bg-[var(--fl-surface)] rounded-lg"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--fl-err-fg)] border border-[var(--fl-err-border)] bg-[var(--fl-err-bg)] hover:opacity-90 rounded-lg transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              Keluar
+              Keluar Akun
             </button>
           </div>
         </div>
@@ -771,6 +778,137 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                       </button>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            {/* Popular Recommendations */}
+            <div className="bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-[var(--fl-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-[var(--fl-ink)] inline-flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[var(--fl-accent-text)]" aria-hidden="true" />
+                    Rekomendasi Koleksi Populer
+                  </h2>
+                  <p className="text-xs text-[var(--fl-ink-subtle)] mt-0.5">
+                    Koleksi yang paling sering dipinjam, dibaca, dan diunduh oleh anggota FikLib.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveMenu('catalog')}
+                  className="text-xs font-semibold text-[var(--fl-accent-text)] hover:text-[var(--fl-ink)] self-start sm:self-center"
+                >
+                  Jelajahi Semua Katalog
+                </button>
+              </div>
+
+              {popularRecommendations.length === 0 ? (
+                <div className="p-8 text-center text-sm text-[var(--fl-ink-subtle)]">
+                  Belum ada data rekomendasi koleksi populer saat ini.
+                </div>
+              ) : (
+                <div className="p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {popularRecommendations.map((col) => {
+                    const isPhysical = col.collection_mode === 'physical';
+                    const canBorrow = isPhysical && col.is_borrowable && col.stock_available > 0;
+                    const authorLabel =
+                      col.authors.map((a) => a.name).join(', ') || 'Tim Penulis FikLib';
+
+                    return (
+                      <article
+                        key={col.id}
+                        className="bg-[var(--fl-bg)] border border-[var(--fl-border)] hover:border-[var(--fl-accent)] rounded-xl p-4 flex flex-col justify-between gap-3 transition-colors"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-[var(--fl-accent-text)]">
+                              {col.dc_type} · {isPhysical ? 'Fisik' : 'Digital'}
+                            </span>
+                            <span className="inline-flex items-center gap-2 text-[var(--fl-ink-subtle)] tabular-nums">
+                              <span className="inline-flex items-center gap-1" title="Jumlah dibaca">
+                                <Eye className="w-3 h-3" aria-hidden="true" />
+                                {col.views_count}
+                              </span>
+                              <span className="inline-flex items-center gap-1" title="Dipinjam">
+                                <BookMarked className="w-3 h-3" aria-hidden="true" />
+                                {col.loans_count}
+                              </span>
+                              <span className="inline-flex items-center gap-1" title="Diunduh">
+                                <Download className="w-3 h-3" aria-hidden="true" />
+                                {col.downloads_count}
+                              </span>
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenDetail(col.id)}
+                            className="text-left text-sm font-bold text-[var(--fl-ink)] hover:text-[var(--fl-accent-text)] line-clamp-2 leading-snug"
+                          >
+                            {col.dc_title}
+                          </button>
+
+                          <p className="text-xs text-[var(--fl-ink-muted)] truncate">
+                            {authorLabel} · {col.dc_date}
+                          </p>
+
+                          <p className="text-xs text-[var(--fl-ink-subtle)] line-clamp-2 leading-relaxed">
+                            {col.dc_description}
+                          </p>
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--fl-border)] flex flex-wrap items-center gap-2">
+                          {isPhysical ? (
+                            <button
+                              type="button"
+                              disabled={!canBorrow}
+                              onClick={() => handleQuickBorrow(col.id)}
+                              className="min-h-[34px] px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] disabled:bg-[var(--fl-neutral-bg)] disabled:text-[var(--fl-neutral-fg)] text-[var(--fl-btn-fg)] transition-colors"
+                            >
+                              {canBorrow ? 'Pinjam' : 'Stok Habis'}
+                            </button>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDownloadPdf(col.id, col.pdf_original_name || `${col.id}.pdf`)
+                            }
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[var(--fl-ok-border)] bg-[var(--fl-ok-bg)] text-[var(--fl-ok-fg)] hover:opacity-90"
+                          >
+                            <Download className="w-3 h-3" aria-hidden="true" />
+                            PDF
+                          </button>
+
+                          {ttsSupported ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakText(
+                                  `${col.dc_type}. ${col.dc_title}. Karya ${authorLabel}. ${col.dc_description}`,
+                                  col.dc_title
+                                )
+                              }
+                              aria-label={`Bacakan ringkasan ${col.dc_title}`}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--fl-border)] bg-[var(--fl-surface)] text-[var(--fl-ink)]"
+                            >
+                              <Volume2 className="w-3 h-3 text-[var(--fl-accent-text)]" aria-hidden="true" />
+                              Dengar
+                            </button>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenDetail(col.id)}
+                            className="ml-auto text-xs font-semibold text-[var(--fl-accent-text)] hover:text-[var(--fl-ink)]"
+                          >
+                            Detail
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </div>

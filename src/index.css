@@ -481,3 +481,48 @@ html[data-reading-mode="true"] main {
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* ============================================================================
+   WORKSPACE BACKDROP PRESETS (STRICT ZERO BLUE POLICY)
+   ============================================================================ */
+
+.fl-backdrop-paper {
+  background-color: var(--fl-bg);
+  background-image:
+    radial-gradient(circle at 18% 12%, color-mix(in srgb, var(--fl-surface-alt) 75%, transparent) 0%, transparent 55%),
+    radial-gradient(circle at 85% 82%, color-mix(in srgb, var(--fl-accent-tint) 65%, transparent) 0%, transparent 50%),
+    repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 31px,
+      color-mix(in srgb, var(--fl-border) 35%, transparent) 32px
+    );
+}
+
+.fl-backdrop-grid,
+.fl-bg-swatch-grid {
+  background-color: var(--fl-bg);
+  background-image:
+    radial-gradient(color-mix(in srgb, var(--fl-border-strong) 55%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.fl-backdrop-sage-mist {
+  background-color: var(--fl-bg);
+  background-image:
+    radial-gradient(circle at 10% 15%, color-mix(in srgb, var(--fl-accent-tint) 85%, transparent) 0%, transparent 48%),
+    radial-gradient(circle at 90% 80%, color-mix(in srgb, var(--fl-surface-alt) 85%, transparent) 0%, transparent 52%);
+}
+
+.fl-backdrop-study-desk {
+  background-color: var(--fl-bg);
+  background-image:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--fl-surface-alt) 65%, transparent) 0%,
+      transparent 16%,
+      transparent 84%,
+      color-mix(in srgb, var(--fl-surface-alt) 70%, transparent) 100%
+    );
+}
+

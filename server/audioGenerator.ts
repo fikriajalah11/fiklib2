@@ -108,12 +108,15 @@ export function computeWavDurationSeconds(wavBuffer: Buffer): number {
   return Math.max(1, Math.round(dataBytes / byteRate));
 }
 
+import { getRichCollectionSections } from './collectionContent.ts';
+
 export function buildSummaryNarrationScript(params: {
   title: string;
   authorName?: string;
   narrator?: string;
   category?: string;
   description?: string;
+  collectionId?: string | null;
   collectionTitle?: string | null;
   collectionAbstract?: string | null;
 }): string {
@@ -134,20 +137,28 @@ export function buildSummaryNarrationScript(params: {
   const colAbstract = (params.collectionAbstract || '').trim();
 
   if (desc) {
-    parts.push(`Ringkasan materi. ${desc}`);
+    parts.push(`Bagian ringkasan. ${desc}`);
   }
   if (colAbstract && colAbstract !== desc) {
-    parts.push(`Abstrak lengkap karya ilmiah. ${colAbstract}`);
+    parts.push(`Bagian abstrak lengkap. ${colAbstract}`);
   }
 
-  if (!desc && !colAbstract) {
-    parts.push(
-      'Audio ringkasan ini disiapkan untuk membantu pemahaman materi akademik secara auditori dan inklusif.'
-    );
+  const richSections = getRichCollectionSections({
+    id: params.collectionId || '',
+    title: params.collectionTitle || params.title,
+    docType: params.category || 'Koleksi',
+    description: colAbstract || desc,
+    authors: params.authorName ? [params.authorName] : [],
+  });
+  if (richSections.length > 0) {
+    parts.push('Bagian isi koleksi.');
+    for (const sec of richSections.slice(0, 3)) {
+      parts.push(`${sec.heading}. ${sec.body}`);
+    }
   }
 
-  parts.push('Terima kasih telah mendengarkan koleksi Audio Library FikLib.');
-  return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 2400);
+  parts.push('Terima kasih telah mendengarkan Audio Library FikLib.');
+  return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 3600);
 }
 
 export async function generateSummaryNarrationWav(params: {

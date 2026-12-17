@@ -12,9 +12,22 @@ import { Header } from './components/Header';
 import { HomePage } from './components/HomePage';
 import { ServicesPage } from './components/ServicesPage';
 import { UserWorkspace } from './components/UserWorkspace';
+import { ViccBotWidget } from './components/ViccBotWidget';
+import {
+  type WorkspaceBackdropId,
+  WorkspaceExtrasDock,
+} from './components/WorkspaceExtrasDock';
 import { AccessibilityProvider, useAccessibility } from './context/AccessibilityContext';
 import { AuthProvider } from './context/AuthContext';
 import type { AppView, SiteSettings } from './types/repository';
+
+const BACKDROP_CLASS_MAP: Record<WorkspaceBackdropId, string> = {
+  default: 'bg-[var(--fl-bg)]',
+  paper: 'fl-backdrop-paper',
+  grid: 'fl-backdrop-grid',
+  'sage-mist': 'fl-backdrop-sage-mist',
+  'study-desk': 'fl-backdrop-study-desk',
+};
 
 function RepositoryApp() {
   const { preferences } = useAccessibility();
@@ -28,6 +41,41 @@ function RepositoryApp() {
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialTab, setAuthInitialTab] = useState<'login' | 'register' | 'claim'>('login');
+
+  const [backdrop, setBackdrop] = useState<WorkspaceBackdropId>(() => {
+    try {
+      const saved = localStorage.getItem('fiklib_workspace_bg') as WorkspaceBackdropId | null;
+      if (saved && saved in BACKDROP_CLASS_MAP) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'default';
+  });
+
+  const [customBgUrl, setCustomBgUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('fiklib_workspace_bg_custom') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fiklib_workspace_bg', backdrop);
+    } catch {
+      // ignore
+    }
+  }, [backdrop]);
+
+  useEffect(() => {
+    try {
+      if (customBgUrl) localStorage.setItem('fiklib_workspace_bg_custom', customBgUrl);
+      else localStorage.removeItem('fiklib_workspace_bg_custom');
+    } catch {
+      // ignore
+    }
+  }, [customBgUrl]);
 
   useEffect(() => {
     fetch('/api/site-settings')
@@ -83,8 +131,22 @@ function RepositoryApp() {
     setAuthModalOpen(true);
   };
 
+  const customBgStyle = customBgUrl
+    ? {
+        backgroundImage: `linear-gradient(to bottom, color-mix(in srgb, var(--fl-bg) 82%, transparent), color-mix(in srgb, var(--fl-bg) 88%, transparent)), url(${JSON.stringify(customBgUrl)})`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundAttachment: 'fixed',
+      }
+    : undefined;
+
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--fl-bg)] text-[var(--fl-ink)]">
+    <div
+      style={customBgStyle}
+      className={`min-h-screen flex flex-col text-[var(--fl-ink)] ${
+        customBgUrl ? 'bg-[var(--fl-bg)]' : BACKDROP_CLASS_MAP[backdrop]
+      }`}
+    >
       <a href="#main-content" className="skip-link">
         Lewati ke konten utama
       </a>
@@ -182,6 +244,14 @@ function RepositoryApp() {
 
       <GlobalAudioBar onNavigate={navigateTo} />
       <AccessibilityDrawer onNavigate={navigateTo} />
+
+      <WorkspaceExtrasDock
+        backdrop={backdrop}
+        onChangeBackdrop={setBackdrop}
+        customBgUrl={customBgUrl}
+        onChangeCustomBgUrl={setCustomBgUrl}
+      />
+      <ViccBotWidget onOpenDetail={handleOpenDetail} />
 
       <AuthModal
         isOpen={authModalOpen}

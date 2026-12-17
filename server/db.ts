@@ -1,6 +1,8 @@
 import Database from 'better-sqlite3';
+import fs from 'node:fs';
 import path from 'node:path';
 import { AUDIO_STORAGE_DIR, DB_PATH, STORAGE_DIR, ensureStorageDirectories } from './config.ts';
+import { ensurePdfExistsCheck } from './collectionContent.ts';
 import { writeSampleAudioWavFile } from './audioGenerator.ts';
 import { writeSamplePdfFile } from './pdfGenerator.ts';
 
@@ -599,6 +601,91 @@ function seedDefaultsAndSamples(): void {
       );
     }
   }
+
+  ensureSeededCollectionPdfs(now);
+}
+
+const SEEDED_COLLECTION_IDS = new Set([
+  'FL-2026-001',
+  'FL-2026-002',
+  'FL-2025-003',
+  'FL-2025-004',
+  'FL-2026-005',
+  'FL-2024-006',
+  'FL-2026-007',
+  'BK-2025-101',
+  'BK-2025-102',
+  'BK-2024-103',
+  'BK-2024-104',
+  'EB-2026-201',
+]);
+
+function ensureSeededCollectionPdfs(now: string): void {
+  const rows = db
+    .prepare(
+      `SELECT id, dc_title, dc_description, dc_type, dc_date, dc_publisher, dc_identifier,
+              classification_number, shelf_location, keywords, pdf_filename, pdf_original_name, pdf_size, allow_download
+       FROM collections`
+    )
+    .all() as Array<{
+    id: string;
+    dc_title: string;
+    dc_description: string;
+    dc_type: string;
+    dc_date: number;
+    dc_publisher: string;
+    dc_identifier: string;
+    classification_number: string;
+    shelf_location: string;
+    keywords: string;
+    pdf_filename: string;
+    pdf_original_name: string;
+    pdf_size: number;
+    allow_download: number;
+  }>;
+
+  const getAuthors = db.prepare(
+    `SELECT a.name FROM authors a
+     JOIN collection_authors ca ON ca.author_id = a.id
+     WHERE ca.collection_id = ?
+     ORDER BY ca.author_order ASC`
+  );
+  const updateCol = db.prepare(
+    `UPDATE collections
+     SET pdf_filename = ?, pdf_original_name = ?, pdf_size = ?, allow_download = 1, updated_at = ?
+     WHERE id = ?`
+  );
+
+  for (const row of rows) {
+    if (!SEEDED_COLLECTION_IDS.has(row.id)) continue;
+
+    const targetFilename = row.pdf_filename || `${row.id.toLowerCase()}.pdf`;
+    const targetPath = path.join(STORAGE_DIR, targetFilename);
+    const currentSize = fs.existsSync(targetPath) ? fs.statSync(targetPath).size : 0;
+    const isValid = ensurePdfExistsCheck(targetPath);
+
+    // Upgrade legacy 1-page seeded PDFs (< 2300 bytes) or missing physical book PDFs to full multi-page PDFs
+    if (!isValid || currentSize < 2300 || !row.pdf_filename || !row.allow_download) {
+      const authors = (getAuthors.all(row.id) as { name: string }[]).map((a) => a.name);
+      const newSize = writeSamplePdfFile(targetPath, {
+        id: row.id,
+        title: row.dc_title,
+        authors,
+        docType: row.dc_type,
+        year: row.dc_date,
+        publisher: row.dc_publisher,
+        abstract: row.dc_description,
+        identifier: row.dc_identifier,
+        keywords: row.keywords,
+        classificationNumber: row.classification_number,
+        shelfLocation: row.shelf_location,
+      });
+      const origName =
+        row.pdf_original_name ||
+        `${row.id}_${row.dc_type.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`;
+      updateCol.run(targetFilename, origName, newSize, now, row.id);
+    }
+  }
 }
 
 function seedInitialDigitalCollections(now: string): void {
@@ -951,24 +1038,27 @@ function seedPhysicalBooksAndEbooks(now: string): void {
   const linkSubject = db.prepare('INSERT OR IGNORE INTO collection_subjects (collection_id, subject_id) VALUES (?, ?)');
 
   for (const b of books) {
-    let pdfFilename = '';
-    let pdfOrig = '';
-    let pdfSize = 0;
-
-    if (b.collection_mode === 'digital') {
-      pdfFilename = `${b.id.toLowerCase()}.pdf`;
-      pdfOrig = `${b.id}_Ebook.pdf`;
-      pdfSize = writeSamplePdfFile(path.join(STORAGE_DIR, pdfFilename), {
-        id: b.id,
-        title: b.dc_title,
-        authors: ['Dr. Bagus Santoso, S.H., M.H.'],
-        docType: b.dc_type,
-        year: b.dc_date,
-        publisher: b.dc_publisher,
-        abstract: b.dc_description,
-        identifier: b.dc_identifier,
-      });
-    }
+    let pdfFilename = `${b.id.toLowerCase()}.pdf`;
+    let pdfOrig = `${b.id}_${b.dc_type.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`;
+    const authorNames = b.authorIds.map((aid) => {
+      const a = db.prepare('SELECT name FROM authors WHERE id = ?').get(aid) as
+        | { name: string }
+        | undefined;
+      return a?.name || 'Tim Penulis FikLib';
+    });
+    const pdfSize = writeSamplePdfFile(path.join(STORAGE_DIR, pdfFilename), {
+      id: b.id,
+      title: b.dc_title,
+      authors: authorNames,
+      docType: b.dc_type,
+      year: b.dc_date,
+      publisher: b.dc_publisher,
+      abstract: b.dc_description,
+      identifier: b.dc_identifier,
+      keywords: b.keywords,
+      classificationNumber: b.classification_number,
+      shelfLocation: b.shelf_location,
+    });
 
     insertBook.run(
       b.id,
@@ -981,7 +1071,7 @@ function seedPhysicalBooksAndEbooks(now: string): void {
       b.dc_date_full,
       b.dc_publisher,
       b.dc_identifier,
-      b.collection_mode === 'physical' ? 'Cetak / Hardcover' : 'application/pdf',
+      b.collection_mode === 'physical' ? 'Cetak / Hardcover + Edisi PDF' : 'application/pdf',
       b.isbn,
       b.isbn,
       b.classification_number,
@@ -989,13 +1079,13 @@ function seedPhysicalBooksAndEbooks(now: string): void {
       b.stock_total,
       b.stock_available,
       b.is_borrowable,
-      b.allow_download,
+      1,
       b.cover_url,
       b.keywords,
       pdfFilename,
       pdfOrig,
       pdfSize,
-      b.collection_mode === 'digital' ? 218 : 0,
+      b.collection_mode === 'digital' ? 218 : 64,
       b.views_count,
       b.loans_count,
       b.dc_date_full + 'T08:00:00.000Z',

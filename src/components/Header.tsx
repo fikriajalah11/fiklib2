@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Accessibility, Headphones, Menu, X } from 'lucide-react';
+import { Accessibility, Headphones, LogOut, Menu, X } from 'lucide-react';
 import { useAccessibility } from '../context/AccessibilityContext';
 import { useAuth } from '../context/AuthContext';
 import type { AppView } from '../types/repository';
@@ -11,7 +11,7 @@ interface HeaderProps {
 }
 
 export function Header({ currentView, onNavigate, onOpenAuth }: HeaderProps) {
-  const { user, setupStatus } = useAuth();
+  const { user, setupStatus, logout } = useAuth();
   const { globalSettings, isPanelOpen, setIsPanelOpen } = useAccessibility();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -116,13 +116,27 @@ export function Header({ currentView, onNavigate, onOpenAuth }: HeaderProps) {
           </button>
 
           {user ? (
-            <button
-              type="button"
-              onClick={() => handleNav(user.role === 'admin' ? 'admin' : 'workspace')}
-              className="min-h-[40px] px-4 py-2 text-sm font-medium text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {user.role === 'admin' ? 'Dashboard Admin' : 'Dashboard Saya'}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleNav(user.role === 'admin' ? 'admin' : 'workspace')}
+                className="min-h-[40px] px-4 py-2 text-sm font-medium text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {user.role === 'admin' ? 'Dashboard Admin' : 'Dashboard Saya'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  logout();
+                  handleNav('home');
+                }}
+                aria-label="Keluar dari akun"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[var(--fl-err-fg)] bg-[var(--fl-err-bg)] border border-[var(--fl-err-border)] hover:opacity-90 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Keluar</span>
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -203,13 +217,26 @@ export function Header({ currentView, onNavigate, onOpenAuth }: HeaderProps) {
             Tentang Perpustakaan
           </button>
           {user ? (
-            <button
-              type="button"
-              onClick={() => handleNav(user.role === 'admin' ? 'admin' : 'workspace')}
-              className="w-full min-h-[44px] mt-2 px-4 py-2.5 text-sm font-medium text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] rounded-lg"
-            >
-              {user.role === 'admin' ? 'Dashboard Admin' : 'Dashboard Saya'}
-            </button>
+            <div className="pt-2 space-y-2">
+              <button
+                type="button"
+                onClick={() => handleNav(user.role === 'admin' ? 'admin' : 'workspace')}
+                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-medium text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] rounded-lg"
+              >
+                {user.role === 'admin' ? 'Dashboard Admin' : 'Dashboard Saya'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  logout();
+                  handleNav('home');
+                }}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[var(--fl-err-fg)] bg-[var(--fl-err-bg)] border border-[var(--fl-err-border)] rounded-lg"
+              >
+                <LogOut className="w-4 h-4" aria-hidden="true" />
+                Keluar Akun
+              </button>
+            </div>
           ) : (
             <button
               type="button"

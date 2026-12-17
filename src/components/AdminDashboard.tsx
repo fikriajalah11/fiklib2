@@ -763,9 +763,9 @@ export function AdminDashboard({
   const maxTypeCount = Math.max(1, ...(overview?.byType.map((b) => b.count) || [1]));
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row bg-[var(--fl-bg)]">
+    <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row bg-transparent">
       {/* Minimalist Theme-Aware Sidebar */}
-      <aside className="w-full lg:w-64 bg-[var(--fl-surface-alt)] text-[var(--fl-ink)] shrink-0 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[var(--fl-border)]">
+      <aside className="w-full lg:w-64 bg-[var(--fl-surface-alt)] text-[var(--fl-ink)] shrink-0 flex flex-col border-b lg:border-b-0 lg:border-r border-[var(--fl-border)]">
         <div className="p-4 space-y-5">
           <div className="px-3 pt-2">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fl-accent-text)]">
@@ -814,25 +814,25 @@ export function AdminDashboard({
               );
             })}
           </nav>
-        </div>
 
-        <div className="hidden lg:block p-4 border-t border-[var(--fl-border)]">
-          <button
-            type="button"
-            onClick={() => {
-              logout();
-              onLoggedOut();
-            }}
-            className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)] hover:bg-[var(--fl-surface-hover)] rounded-lg transition-colors min-h-[40px]"
-          >
-            <LogOut className="w-4 h-4" />
-            Keluar Sesi Admin
-          </button>
+          <div className="hidden lg:block pt-4 border-t border-[var(--fl-border)]">
+            <button
+              type="button"
+              onClick={() => {
+                logout();
+                onLoggedOut();
+              }}
+              className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-semibold text-[var(--fl-err-fg)] bg-[var(--fl-surface)] hover:bg-[var(--fl-err-bg)] border border-[var(--fl-err-border)] rounded-lg transition-colors min-h-[40px]"
+            >
+              <LogOut className="w-4 h-4" />
+              Keluar Sesi Admin
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 p-4 sm:p-8 space-y-6">
+      <div className="flex-1 min-w-0 p-4 sm:p-8 pb-24 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--fl-border)] pb-5">
           <div>
             <p className="text-xs text-[var(--fl-ink-muted)]">
@@ -843,17 +843,31 @@ export function AdminDashboard({
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingItem(null);
-              setModalOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg transition-colors whitespace-nowrap self-start sm:self-center min-h-[42px]"
-          >
-            <FolderPlus className="w-4 h-4" />
-            Tambah Koleksi Baru
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingItem(null);
+                setModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg transition-colors whitespace-nowrap min-h-[42px]"
+            >
+              <FolderPlus className="w-4 h-4" />
+              Tambah Koleksi Baru
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                logout();
+                onLoggedOut();
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[var(--fl-err-fg)] bg-[var(--fl-err-bg)] border border-[var(--fl-err-border)] hover:opacity-90 rounded-lg transition-colors whitespace-nowrap min-h-[42px]"
+            >
+              <LogOut className="w-4 h-4" />
+              Keluar Akun
+            </button>
+          </div>
         </div>
 
         {feedback ? (
