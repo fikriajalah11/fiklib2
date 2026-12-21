@@ -3,7 +3,6 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
-  Download,
   Eye,
   FileAudio,
   FileText,
@@ -381,21 +380,6 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
     }
   };
 
-  const handleDownloadPdf = async (col: CollectionItem) => {
-    const res = await apiFetch(`/api/collections/${encodeURIComponent(col.id)}/pdf?download=1`);
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = col.pdf_original_name || `${col.id}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    announce(`Mengunduh berkas PDF ${col.dc_title}.`);
-  };
-
   const categories = useMemo(() => {
     const set = new Set<string>();
     audiobooks.forEach((item) => {
@@ -479,7 +463,7 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
           </h1>
           <p className="text-sm text-[var(--fl-ink-muted)] leading-relaxed">
             Dengarkan bagian abstrak maupun isi lengkap setiap buku, skripsi, tesis, dan jurnal
-            di FikLib, sekaligus buka atau unduh berkas PDF aslinya secara langsung.
+            di FikLib, sekaligus buka pratinjau berkas PDF aslinya secara daring.
           </p>
         </div>
 
@@ -875,14 +859,6 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
                           <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           {previewLoadingId === col.id ? 'Membuka...' : 'Buka PDF'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadPdf(col)}
-                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-[var(--fl-border)] bg-[var(--fl-surface)] text-[var(--fl-ink)] hover:border-[var(--fl-accent)]"
-                        >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          Unduh PDF ({formatBytes(col.pdf_size || 4500)})
-                        </button>
                       </div>
 
                       <button
@@ -1119,14 +1095,6 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
                 <p className="text-xs text-[var(--fl-ink-muted)] truncate">{previewDoc.filename}</p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={`/api/collections/${encodeURIComponent(previewDoc.id)}/pdf?download=1`}
-                  download={previewDoc.filename}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] text-[var(--fl-btn-fg)] rounded-lg transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  Unduh PDF
-                </a>
                 <button
                   type="button"
                   onClick={() => {

@@ -8,7 +8,6 @@ import {
   CheckCheck,
   CheckCircle2,
   Clock,
-  Download,
   Eye,
   FilePlus2,
   Headphones,
@@ -33,13 +32,11 @@ import {
   type AudiobookItem,
   type CollectionItem,
   DOCUMENT_TYPES,
-  type DownloadHistoryItem,
   type LoanPolicy,
   type LoanRecord,
   type NotificationItem,
   type Subject,
 } from '../types/repository';
-import { formatBytes } from './CatalogPage';
 import { formatAudioTime } from './GlobalAudioBar';
 
 type UserMenu =
@@ -116,7 +113,7 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
   } = useAccessibility();
 
   const [activeMenu, setActiveMenu] = useState<UserMenu>('dashboard');
-  const [profileSubTab, setProfileSubTab] = useState<'account' | 'favorites' | 'downloads' | 'submit'>('account');
+  const [profileSubTab, setProfileSubTab] = useState<'account' | 'favorites' | 'submit'>('account');
 
   const [summary, setSummary] = useState<UserDashboardSummary>({
     activeLoans: 0,
@@ -135,7 +132,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
   const [catalogQuickQuery, setCatalogQuickQuery] = useState('');
 
   const [favorites, setFavorites] = useState<CollectionItem[]>([]);
-  const [downloads, setDownloads] = useState<DownloadHistoryItem[]>([]);
   const [submissions, setSubmissions] = useState<CollectionItem[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [audioHistory, setAudioHistory] = useState<AudiobookItem[]>([]);
@@ -180,7 +176,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
         ntfRes,
         polRes,
         favRes,
-        dlRes,
         subRes,
         catSubRes,
         quickColRes,
@@ -192,7 +187,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
         apiFetch('/api/user/notifications'),
         fetch('/api/loan-policy'),
         apiFetch('/api/user/favorites'),
-        apiFetch('/api/user/downloads'),
         apiFetch('/api/user/submissions'),
         fetch('/api/subjects'),
         apiFetch(
@@ -223,10 +217,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
       if (favRes.ok) {
         const fData = await favRes.json();
         setFavorites(fData.favorites || []);
-      }
-      if (dlRes.ok) {
-        const dData = await dlRes.json();
-        setDownloads(dData.downloads || []);
       }
       if (subRes.ok) {
         const sData = await subRes.json();
@@ -416,21 +406,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
       setAudioFavorites((prev) => prev.filter((item) => item.id !== id));
       announce('Audiobook dihapus dari favorit.');
     }
-  };
-
-  const handleDownloadPdf = async (id: string, originalName: string) => {
-    const res = await apiFetch(`/api/collections/${encodeURIComponent(id)}/pdf?download=1`);
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = originalName || `${id}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    void loadWorkspaceData();
   };
 
   const handleProfileSave = async (e: React.FormEvent) => {
@@ -823,7 +798,7 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                     Rekomendasi Koleksi Populer
                   </h2>
                   <p className="text-xs text-[var(--fl-ink-subtle)] mt-0.5">
-                    Koleksi yang paling sering dipinjam, dibaca, dan diunduh oleh anggota FikLib.
+                    Koleksi yang paling sering dipinjam dan dibaca oleh anggota FikLib.
                   </p>
                 </div>
                 <button
@@ -866,10 +841,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                                 <BookMarked className="w-3 h-3" aria-hidden="true" />
                                 {col.loans_count}
                               </span>
-                              <span className="inline-flex items-center gap-1" title="Diunduh">
-                                <Download className="w-3 h-3" aria-hidden="true" />
-                                {col.downloads_count}
-                              </span>
                             </span>
                           </div>
 
@@ -904,13 +875,11 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
 
                           <button
                             type="button"
-                            onClick={() =>
-                              handleDownloadPdf(col.id, col.pdf_original_name || `${col.id}.pdf`)
-                            }
+                            onClick={() => onOpenDetail(col.id)}
                             className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[var(--fl-ok-border)] bg-[var(--fl-ok-bg)] text-[var(--fl-ok-fg)] hover:opacity-90"
                           >
-                            <Download className="w-3 h-3" aria-hidden="true" />
-                            PDF
+                            <Eye className="w-3 h-3" aria-hidden="true" />
+                            Baca
                           </button>
 
                           {ttsSupported ? (
@@ -1041,12 +1010,11 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                       ) : (
                         <button
                           type="button"
-                          onClick={() => handleDownloadPdf(item.id, item.pdf_original_name)}
-                          disabled={!item.allow_download}
-                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[var(--fl-ok-fg)] bg-[var(--fl-ok-bg)] border border-[var(--fl-ok-border)] disabled:opacity-50 rounded-lg"
+                          onClick={() => onOpenDetail(item.id)}
+                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[var(--fl-ok-fg)] bg-[var(--fl-ok-bg)] border border-[var(--fl-ok-border)] rounded-lg hover:opacity-90"
                         >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          {item.allow_download ? 'Unduh PDF' : 'Baca di Detail'}
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          Baca Daring
                         </button>
                       )}
                     </div>
@@ -1613,11 +1581,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                   icon: <Heart className="w-3.5 h-3.5" aria-hidden="true" />,
                 },
                 {
-                  id: 'downloads',
-                  label: `Riwayat Unduhan (${downloads.length})`,
-                  icon: <Download className="w-3.5 h-3.5" aria-hidden="true" />,
-                },
-                {
                   id: 'submit',
                   label: `Unggah Karya (${submissions.length})`,
                   icon: <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />,
@@ -1802,24 +1765,13 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                           </h3>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                          {item.collection_mode === 'digital' && item.allow_download ? (
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadPdf(item.id, item.pdf_original_name)}
-                              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] rounded-lg"
-                            >
-                              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                              Unduh
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onOpenDetail(item.id)}
-                              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--fl-ink)] border border-[var(--fl-border)] rounded-lg"
-                            >
-                              Detail
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenDetail(item.id)}
+                            className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--fl-ink)] border border-[var(--fl-border)] rounded-lg hover:border-[var(--fl-accent)]"
+                          >
+                            {item.collection_mode === 'digital' ? 'Baca' : 'Detail'}
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleRemoveFavorite(item.id)}
@@ -1829,55 +1781,6 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
                             <Trash2 className="w-4 h-4" aria-hidden="true" />
                           </button>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : null}
-
-            {profileSubTab === 'downloads' ? (
-              <div className="bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-xl overflow-hidden">
-                <div className="px-6 py-4 border-b border-[var(--fl-border)]">
-                  <h2 className="text-base font-bold text-[var(--fl-ink)]">
-                    Riwayat Unduhan Dokumen Digital
-                  </h2>
-                </div>
-                {downloads.length === 0 ? (
-                  <div className="p-10 text-center text-sm text-[var(--fl-ink-subtle)]">
-                    Anda belum mengunduh dokumen PDF apa pun.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-[var(--fl-border)]">
-                    {downloads.map((dl) => (
-                      <div
-                        key={dl.history_id}
-                        className="p-5 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                      >
-                        <div className="space-y-1 flex-1 min-w-0">
-                          <p className="text-xs text-[var(--fl-ink-subtle)] tabular-nums">
-                            Diunduh pada {new Date(dl.downloaded_at).toLocaleString('id-ID')} ·{' '}
-                            <span className="font-medium text-[var(--fl-accent-text)]">
-                              {dl.dc_type}
-                            </span>{' '}
-                            · {formatBytes(dl.pdf_size)}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => onOpenDetail(dl.id)}
-                            className="text-left text-sm font-semibold text-[var(--fl-ink)] hover:text-[var(--fl-accent-text)]"
-                          >
-                            {dl.dc_title}
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadPdf(dl.id, dl.pdf_original_name)}
-                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--fl-ink)] border border-[var(--fl-border)] hover:border-[var(--fl-accent)] rounded-lg shrink-0"
-                        >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          Unduh Ulang
-                        </button>
                       </div>
                     ))}
                   </div>

@@ -1079,8 +1079,10 @@ export function registerApiRoutes(app: express.Application): void {
       return;
     }
 
-    if (isDownload && !row.allow_download && req.user?.role !== 'admin') {
-      res.status(403).json({ error: 'Dokumen ini hanya diizinkan untuk dibaca di tempat.' });
+    if (isDownload) {
+      res.status(403).json({
+        error: 'Fitur unduh koleksi PDF dinonaktifkan. Koleksi hanya dapat dibaca secara daring.',
+      });
       return;
     }
 
@@ -1119,7 +1121,7 @@ export function registerApiRoutes(app: express.Application): void {
         filename = fallbackFilename;
         safePath = fallbackPath;
         db.prepare(
-          'UPDATE collections SET pdf_filename = ?, pdf_original_name = ?, pdf_size = ?, allow_download = 1 WHERE id = ?'
+          'UPDATE collections SET pdf_filename = ?, pdf_original_name = ?, pdf_size = ?, allow_download = 0 WHERE id = ?'
         ).run(
           filename,
           row.pdf_original_name || `${row.id}_${row.dc_type.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`,
@@ -1134,23 +1136,9 @@ export function registerApiRoutes(app: express.Application): void {
       return;
     }
 
-    if (isDownload) {
-      db.prepare('UPDATE collections SET downloads_count = downloads_count + 1 WHERE id = ?').run(
-        row.id
-      );
-      if (req.user) {
-        db.prepare(
-          'INSERT INTO download_history (id, user_id, collection_id, downloaded_at) VALUES (?, ?, ?, ?)'
-        ).run(`dl-${crypto.randomUUID()}`, req.user.id, row.id, new Date().toISOString());
-      }
-    }
-
     const safeName = sanitizeDownloadFilename(row.pdf_original_name || `${row.id}.pdf`);
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader(
-      'Content-Disposition',
-      `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`
-    );
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
     res.sendFile(safePath);
   });
 

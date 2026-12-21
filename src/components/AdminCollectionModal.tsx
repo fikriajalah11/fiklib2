@@ -82,7 +82,7 @@ export function AdminCollectionModal({
       setStockTotal(editingItem.stock_total ?? 1);
       setStockAvailable(editingItem.stock_available ?? 1);
       setIsBorrowable(Boolean(editingItem.is_borrowable));
-      setAllowDownload(Boolean(editingItem.allow_download));
+      setAllowDownload(false);
       setCoverUrl(editingItem.cover_url || '');
       setLanguage(editingItem.dc_language);
       setRights(editingItem.dc_rights);
@@ -110,7 +110,7 @@ export function AdminCollectionModal({
       setStockTotal(3);
       setStockAvailable(3);
       setIsBorrowable(true);
-      setAllowDownload(true);
+      setAllowDownload(false);
       setCoverUrl('/src/assets/images/book_cover_minimal_1797382712059.jpg');
       setLanguage('id');
       setRights('Hak Cipta Terpelihara (Koleksi Perpustakaan)');
@@ -256,7 +256,7 @@ export function AdminCollectionModal({
             <div>
               <p className="text-xs font-bold text-[var(--fl-ink)]">Jenis Layanan Koleksi</p>
               <p className="text-xs text-[var(--fl-ink-muted)]">
-                Pisahkan koleksi buku fisik (dapat dipinjam) dan dokumen digital (baca/unduh PDF).
+                Pisahkan koleksi buku fisik (dapat dipinjam) dan dokumen digital (baca PDF daring).
               </p>
             </div>
             <div className="inline-flex bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-lg p-1 shrink-0">
@@ -445,14 +445,9 @@ export function AdminCollectionModal({
               </div>
             ) : (
               <div className="md:col-span-2 bg-[var(--fl-surface-alt)] border border-[var(--fl-border)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--fl-ink)]">
-                  <input
-                    type="checkbox"
-                    checked={allowDownload}
-                    onChange={(e) => setAllowDownload(e.target.checked)}
-                  />
-                  <span>Izinkan pengguna mengunduh berkas PDF (jika nonaktif, hanya baca daring)</span>
-                </label>
+                <span className="text-xs font-medium text-[var(--fl-ink-muted)]">
+                  Berkas PDF digital hanya tersedia untuk dibaca secara daring (unduh dinonaktifkan).
+                </span>
                 <input
                   type="text"
                   value={classificationNumber}

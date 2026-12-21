@@ -7,7 +7,6 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Download,
   Eye,
   FileAudio,
   FileText,
@@ -180,23 +179,6 @@ export function DocumentDetailPage({
           : `${item.dc_title} dihapus dari koleksi favorit.`
       );
     }
-  };
-
-  const handleDownloadPdf = async () => {
-    if (!item) return;
-    const res = await apiFetch(`/api/collections/${encodeURIComponent(item.id)}/pdf?download=1`);
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = item.pdf_original_name || `${item.id}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setItem({ ...item, downloads_count: item.downloads_count + 1 });
-    announce(`Mengunduh berkas PDF ${item.dc_title}.`);
   };
 
   const handleOpenPreview = async () => {
@@ -903,7 +885,7 @@ export function DocumentDetailPage({
             </div>
           ) : null}
 
-          {(!isPhysical || Boolean(item.pdf_filename) || Boolean(item.allow_download)) ? (
+          {(!isPhysical || Boolean(item.pdf_filename)) ? (
             <div className="bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-xl p-6 space-y-4">
               <div className="flex items-start gap-3">
                 <FileText
@@ -926,18 +908,9 @@ export function DocumentDetailPage({
               <div className="space-y-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={handleDownloadPdf}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg transition-colors"
-                >
-                  <Download className="w-4 h-4" aria-hidden="true" />
-                  Unduh Dokumen PDF
-                </button>
-
-                <button
-                  type="button"
                   onClick={handleOpenPreview}
                   disabled={previewLoading}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-[var(--fl-ok-fg)] bg-[var(--fl-ok-bg)] hover:opacity-90 border border-[var(--fl-ok-border)] rounded-lg transition-colors"
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg transition-colors"
                 >
                   <Eye className="w-4 h-4" aria-hidden="true" />
                   {previewLoading ? 'Membuka Pratinjau...' : 'Baca / Pratinjau PDF'}
@@ -970,19 +943,11 @@ export function DocumentDetailPage({
               ) : null}
 
               {!isPhysical ? (
-                <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[var(--fl-border)] text-center">
-                  <div>
-                    <p className="text-xs text-[var(--fl-ink-subtle)]">Kunjungan</p>
-                    <p className="text-lg font-bold text-[var(--fl-ink)] tabular-nums">
-                      {item.views_count}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-[var(--fl-ink-subtle)]">Unduhan</p>
-                    <p className="text-lg font-bold text-[var(--fl-ink)] tabular-nums">
-                      {item.downloads_count}
-                    </p>
-                  </div>
+                <div className="pt-3 border-t border-[var(--fl-border)] text-center">
+                  <p className="text-xs text-[var(--fl-ink-subtle)]">Kunjungan</p>
+                  <p className="text-lg font-bold text-[var(--fl-ink)] tabular-nums">
+                    {item.views_count}
+                  </p>
                 </div>
               ) : null}
             </div>
@@ -1124,16 +1089,6 @@ export function DocumentDetailPage({
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {item.allow_download ? (
-                  <button
-                    type="button"
-                    onClick={handleDownloadPdf}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] text-[var(--fl-btn-fg)] rounded-lg transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    Unduh
-                  </button>
-                ) : null}
                 <button
                   type="button"
                   onClick={() => {

@@ -67,8 +67,8 @@ export function AboutPage({ siteSettings, onNavigate }: AboutPageProps) {
           <CheckCircle2 className="w-5 h-5 text-[var(--fl-accent-text)]" />
           <h2 className="text-base font-semibold text-[var(--fl-ink)]">Akses Terbuka & Sitasi</h2>
           <p className="text-sm text-[var(--fl-ink-muted)] leading-relaxed">
-            Pengunjung dapat menelusuri katalog, membaca pratinjau PDF, mengunduh dokumen yang
-            diizinkan, serta menyalin sitasi APA, IEEE, maupun BibTeX.
+            Pengunjung dapat menelusuri katalog, membaca pratinjau PDF secara daring, serta
+            menyalin sitasi APA, IEEE, maupun BibTeX.
           </p>
         </div>
       </div>

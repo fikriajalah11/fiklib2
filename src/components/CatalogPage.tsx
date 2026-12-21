@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookMarked, Download, Eye, Heart, Search, SlidersHorizontal, X } from 'lucide-react';
+import { BookMarked, Eye, Heart, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useAccessibility } from '../context/AccessibilityContext';
 import { useAuth } from '../context/AuthContext';
 import type { Category, CollectionItem, Subject } from '../types/repository';
@@ -139,25 +139,6 @@ export function CatalogPage({
           : `${item.dc_title} disimpan ke favorit.`
       );
     }
-  };
-
-  const handleDownloadPdf = async (item: CollectionItem, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const res = await apiFetch(`/api/collections/${encodeURIComponent(item.id)}/pdf?download=1`);
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = item.pdf_original_name || `${item.id}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setCollections((prev) =>
-      prev.map((c) => (c.id === item.id ? { ...c, downloads_count: c.downloads_count + 1 } : c))
-    );
-    announce(`Mengunduh berkas PDF ${item.dc_title}.`);
   };
 
   const resetFilters = () => {
@@ -439,13 +420,7 @@ export function CatalogPage({
                               : 'Stok Dipinjam'}
                         </span>
                       ) : (
-                        <>
-                          <span className="inline-flex items-center gap-1" title="Unduhan">
-                            <Download className="w-3.5 h-3.5" />
-                            {item.downloads_count}
-                          </span>
-                          <span>{formatBytes(item.pdf_size)}</span>
-                        </>
+                        <span>{formatBytes(item.pdf_size)}</span>
                       )}
                     </div>
 
@@ -478,15 +453,6 @@ export function CatalogPage({
                         >
                           <BookMarked className="w-3.5 h-3.5" />
                           {available ? 'Pinjam Koleksi' : 'Detail Stok'}
-                        </button>
-                      ) : item.allow_download ? (
-                        <button
-                          type="button"
-                          onClick={(e) => handleDownloadPdf(item, e)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg transition-colors whitespace-nowrap min-h-[40px]"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          Unduh PDF
                         </button>
                       ) : (
                         <button
