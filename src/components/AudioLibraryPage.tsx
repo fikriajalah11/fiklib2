@@ -66,6 +66,8 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
     pauseTts,
     resumeTts,
     stopTts,
+    stopAudiobook,
+    registerExternalAudioStop,
     closeAudioPlayer,
   } = useAccessibility();
 
@@ -89,6 +91,7 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
   const [readerNotice, setReaderNotice] = useState('');
   const [showScriptText, setShowScriptText] = useState(true);
   const readerAudioRef = useRef<HTMLAudioElement | null>(null);
+  const readerSessionRef = useRef<number>(0);
 
   // Inline PDF Preview state
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; id: string; filename: string } | null>(
@@ -137,29 +140,57 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
     void loadData();
   }, [loadData, user?.id]);
 
-  useEffect(() => {
-    return () => {
-      if (readerAudioRef.current) {
-        readerAudioRef.current.pause();
-        readerAudioRef.current.src = '';
+  const stopLocalReaderAudio = useCallback(() => {
+    readerSessionRef.current += 1;
+    const audio = readerAudioRef.current;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.onpause = null;
+      audio.pause();
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // ignore if media not ready
       }
-      if (previewDoc?.url) {
-        URL.revokeObjectURL(previewDoc.url);
-      }
-    };
-  }, [previewDoc]);
-
-  const stopReaderPlayback = useCallback(() => {
-    if (readerAudioRef.current) {
-      readerAudioRef.current.pause();
-      readerAudioRef.current.currentTime = 0;
-      readerAudioRef.current.src = '';
+      audio.removeAttribute('src');
+      audio.load();
     }
     setServerAudioPlaying(false);
     setServerAudioLoading(false);
+    setReaderLoadingId(null);
+    setReaderSource((prev) => (prev === 'server' ? 'idle' : prev));
+  }, []);
+
+  const stopReaderPlayback = useCallback(() => {
+    stopLocalReaderAudio();
     stopTts();
     setReaderSource('idle');
-  }, [stopTts]);
+    setReaderNotice('');
+  }, [stopLocalReaderAudio, stopTts]);
+
+  // Register local reader stopper so starting global audiobook or TTS always stops this reader cleanly
+  useEffect(() => {
+    return registerExternalAudioStop(stopLocalReaderAudio);
+  }, [registerExternalAudioStop, stopLocalReaderAudio]);
+
+  // Clean up local reader audio only when leaving AudioLibraryPage (never when toggling PDF preview!)
+  useEffect(() => {
+    return () => {
+      stopLocalReaderAudio();
+      stopTts();
+    };
+  }, [stopLocalReaderAudio, stopTts]);
+
+  // Clean up PDF object URL separately when previewDoc changes or unmounts
+  useEffect(() => {
+    const currentUrl = previewDoc?.url;
+    return () => {
+      if (currentUrl) {
+        URL.revokeObjectURL(currentUrl);
+      }
+    };
+  }, [previewDoc?.url]);
 
   const getScriptByMode = (payload: ReadingContentPayload, mode: ReadingMode): string => {
     if (mode === 'abstract') return payload.abstractScript;
@@ -168,22 +199,27 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
   };
 
   const handleReadCollection = async (collection: CollectionItem, mode: ReadingMode) => {
+    // Stop everything currently playing first (local reader, TTS, and global audiobook)
+    stopReaderPlayback();
+    closeAudioPlayer();
+
+    const mySession = ++readerSessionRef.current;
     setReaderLoadingId(collection.id);
     setReaderNotice('');
     setReaderMode(mode);
-    stopReaderPlayback();
-    closeAudioPlayer();
 
     try {
       const res = await apiFetch(
         `/api/collections/${encodeURIComponent(collection.id)}/reading-content`
       );
+      if (mySession !== readerSessionRef.current) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         setReaderNotice(err.error || 'Gagal memuat naskah koleksi.');
         return;
       }
       const data: ReadingContentPayload = await res.json();
+      if (mySession !== readerSessionRef.current) return;
       setActiveReader(data);
 
       const script = getScriptByMode(data, mode);
@@ -200,14 +236,20 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
       try {
         const audio = readerAudioRef.current || new Audio();
         readerAudioRef.current = audio;
+        audio.onended = null;
+        audio.onerror = null;
+        audio.onpause = null;
+        audio.pause();
         audio.src = ttsUrl;
         audio.playbackRate = readerRate;
 
         audio.onended = () => {
+          if (mySession !== readerSessionRef.current) return;
           setServerAudioPlaying(false);
           setReaderSource('idle');
         };
         audio.onerror = () => {
+          if (mySession !== readerSessionRef.current || !audio.getAttribute('src')) return;
           setServerAudioPlaying(false);
           setServerAudioLoading(false);
           if (ttsSupported) {
@@ -222,12 +264,21 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
         };
 
         await audio.play();
+        if (mySession !== readerSessionRef.current) {
+          audio.pause();
+          return;
+        }
         setServerAudioLoading(false);
         setServerAudioPlaying(true);
         setReaderSource('server');
         setReaderNotice(`Memutar audio narasi AI (${modeLabel}) — ${data.title}.`);
         announce(`Memutar ${modeLabel} untuk ${data.title}.`);
-      } catch {
+      } catch (err: unknown) {
+        if (mySession !== readerSessionRef.current) return;
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setServerAudioLoading(false);
+          return;
+        }
         setServerAudioLoading(false);
         if (ttsSupported) {
           setReaderSource('speech');
@@ -241,7 +292,9 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
         }
       }
     } finally {
-      setReaderLoadingId(null);
+      if (mySession === readerSessionRef.current) {
+        setReaderLoadingId(null);
+      }
     }
   };
 
@@ -252,15 +305,33 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
         readerAudioRef.current.pause();
         setServerAudioPlaying(false);
       } else {
-        void readerAudioRef.current.play();
-        setServerAudioPlaying(true);
+        stopAudiobook();
+        stopTts();
+        const currentSession = readerSessionRef.current;
+        void readerAudioRef.current
+          .play()
+          .then(() => {
+            if (currentSession !== readerSessionRef.current) {
+              readerAudioRef.current?.pause();
+              return;
+            }
+            setServerAudioPlaying(true);
+          })
+          .catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setServerAudioPlaying(false);
+            setReaderNotice('Gagal melanjutkan pemutaran audio narasi.');
+          });
       }
       return;
     }
     if (readerSource === 'speech') {
       if (ttsStatus === 'speaking') pauseTts();
-      else if (ttsStatus === 'paused') resumeTts();
-      else {
+      else if (ttsStatus === 'paused') {
+        stopAudiobook();
+        resumeTts();
+      } else {
+        stopAudiobook();
         speakText(
           getScriptByMode(activeReader, readerMode),
           activeReader.title
@@ -273,6 +344,7 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
     if (matchedCol) {
       void handleReadCollection(matchedCol, readerMode);
     } else if (ttsSupported) {
+      stopAudiobook();
       setReaderSource('speech');
       speakText(getScriptByMode(activeReader, readerMode), activeReader.title);
     }
@@ -978,6 +1050,18 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
                           </>
                         )}
                       </button>
+
+                      {isCurrent && (isPlayingThis || currentPos > 0) ? (
+                        <button
+                          type="button"
+                          onClick={stopAudiobook}
+                          aria-label={`Hentikan audiobook ${item.title}`}
+                          title="Hentikan"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--fl-err-border)] bg-[var(--fl-err-bg)] text-[var(--fl-err-fg)] hover:opacity-90 transition-colors"
+                        >
+                          <Square className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      ) : null}
 
                       <button
                         type="button"

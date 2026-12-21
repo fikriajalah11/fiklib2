@@ -4,6 +4,7 @@ import {
   Pause,
   Play,
   Rewind,
+  Square,
   Volume2,
   VolumeX,
   X,
@@ -36,6 +37,7 @@ export function GlobalAudioBar({ onNavigate }: GlobalAudioBarProps) {
     audioMuted,
     audioError,
     toggleAudioPlayPause,
+    stopAudiobook,
     seekAudioBy,
     seekAudioTo,
     setAudioRate,
@@ -118,6 +120,16 @@ export function GlobalAudioBar({ onNavigate }: GlobalAudioBarProps) {
               ) : (
                 <Play className="w-4 h-4" aria-hidden="true" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={stopAudiobook}
+              aria-label="Hentikan audiobook"
+              title="Hentikan"
+              className="min-w-[40px] min-h-[40px] px-2.5 rounded-lg border border-[var(--fl-err-border)] bg-[var(--fl-err-bg)] text-[var(--fl-err-fg)] inline-flex items-center justify-center hover:opacity-90"
+            >
+              <Square className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
 
             <button

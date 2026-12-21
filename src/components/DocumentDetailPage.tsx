@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookMarked,
@@ -67,6 +67,8 @@ export function DocumentDetailPage({
     activeAudiobook,
     isPlayingAudio,
     playAudiobook,
+    stopAudiobook,
+    registerExternalAudioStop,
   } = useAccessibility();
 
   const [item, setItem] = useState<CollectionItem | null>(null);
@@ -87,6 +89,7 @@ export function DocumentDetailPage({
   const [serverTtsLoading, setServerTtsLoading] = useState(false);
   const [serverTtsMode, setServerTtsMode] = useState<'abstract' | 'content' | 'both' | null>(null);
   const detailAudioRef = useRef<HTMLAudioElement | null>(null);
+  const detailSessionRef = useRef<number>(0);
 
   // Physical borrowing state
   const [loanNotes, setLoanNotes] = useState('');
@@ -280,22 +283,51 @@ export function DocumentDetailPage({
     setTimeout(() => setCopiedCitation(false), 2000);
   };
 
-  const stopDetailAudio = () => {
-    if (detailAudioRef.current) {
-      detailAudioRef.current.pause();
-      detailAudioRef.current.currentTime = 0;
-      detailAudioRef.current.src = '';
+  const stopLocalDetailAudio = useCallback(() => {
+    detailSessionRef.current += 1;
+    const audio = detailAudioRef.current;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.onpause = null;
+      audio.pause();
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // ignore if media not seekable
+      }
+      audio.removeAttribute('src');
+      audio.load();
     }
     setServerTtsPlaying(false);
     setServerTtsLoading(false);
     setServerTtsMode(null);
+  }, []);
+
+  const stopDetailAudio = useCallback(() => {
+    stopLocalDetailAudio();
     stopTts();
-  };
+  }, [stopLocalDetailAudio, stopTts]);
+
+  // Register local stopper so starting global audiobook or TTS always stops this detail reader
+  useEffect(() => {
+    return registerExternalAudioStop(stopLocalDetailAudio);
+  }, [registerExternalAudioStop, stopLocalDetailAudio]);
+
+  // Clean up detail audio when navigating away
+  useEffect(() => {
+    return () => {
+      stopLocalDetailAudio();
+      stopTts();
+    };
+  }, [stopLocalDetailAudio, stopTts]);
 
   const handleSpeakDocument = async (mode: 'abstract' | 'content' | 'both' = 'abstract') => {
     if (!item) return;
+    stopAudiobook();
     stopDetailAudio();
 
+    const mySession = ++detailSessionRef.current;
     const authorsList = item.authors.map((a) => a.name).join(', ') || 'Penulis Institusi';
     const fallbackAbstract = `${item.dc_type}. Judul: ${item.dc_title}. Penulis: ${authorsList}. Tahun terbit: ${item.dc_date}. Deskripsi dan abstrak: ${item.dc_description}`;
     const script =
@@ -311,12 +343,18 @@ export function DocumentDetailPage({
     try {
       const audio = detailAudioRef.current || new Audio();
       detailAudioRef.current = audio;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.onpause = null;
+      audio.pause();
       audio.src = ttsUrl;
       audio.onended = () => {
+        if (mySession !== detailSessionRef.current) return;
         setServerTtsPlaying(false);
         setServerTtsMode(null);
       };
       audio.onerror = () => {
+        if (mySession !== detailSessionRef.current || !audio.getAttribute('src')) return;
         setServerTtsPlaying(false);
         setServerTtsLoading(false);
         if (ttsSupported) {
@@ -324,9 +362,18 @@ export function DocumentDetailPage({
         }
       };
       await audio.play();
+      if (mySession !== detailSessionRef.current) {
+        audio.pause();
+        return;
+      }
       setServerTtsLoading(false);
       setServerTtsPlaying(true);
-    } catch {
+    } catch (err: unknown) {
+      if (mySession !== detailSessionRef.current) return;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setServerTtsLoading(false);
+        return;
+      }
       setServerTtsLoading(false);
       if (ttsSupported) {
         speakText(script, item.dc_title);
@@ -601,7 +648,7 @@ export function DocumentDetailPage({
                     </button>
                   ) : null}
 
-                  {(ttsStatus !== 'idle' || serverTtsPlaying) ? (
+                  {(ttsStatus !== 'idle' || serverTtsPlaying || serverTtsLoading) ? (
                     <button
                       type="button"
                       onClick={stopDetailAudio}
@@ -973,23 +1020,39 @@ export function DocumentDetailPage({
                           Narator: {ab.narrator} · {formatAudioTime(ab.duration_seconds)}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => playAudiobook(ab)}
-                        className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] text-[var(--fl-btn-fg)] transition-colors"
-                      >
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopDetailAudio();
+                            playAudiobook(ab);
+                          }}
+                          className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] text-[var(--fl-btn-fg)] transition-colors"
+                        >
+                          {isPlayingThis ? (
+                            <>
+                              <Pause className="w-4 h-4" aria-hidden="true" />
+                              Jeda Audiobook
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-4 h-4" aria-hidden="true" />
+                              Putar Audiobook
+                            </>
+                          )}
+                        </button>
                         {isPlayingThis ? (
-                          <>
-                            <Pause className="w-4 h-4" aria-hidden="true" />
-                            Jeda Audiobook
-                          </>
-                        ) : (
-                          <>
-                            <Play className="w-4 h-4" aria-hidden="true" />
-                            Putar Audiobook
-                          </>
-                        )}
-                      </button>
+                          <button
+                            type="button"
+                            onClick={stopAudiobook}
+                            aria-label={`Hentikan audiobook ${ab.title}`}
+                            title="Hentikan"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--fl-err-border)] bg-[var(--fl-err-bg)] text-[var(--fl-err-fg)] hover:opacity-90 transition-colors"
+                          >
+                            <Square className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   );
                 })}

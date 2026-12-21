@@ -199,6 +199,9 @@ interface AccessibilityContextValue {
   audioError: string;
   playAudiobook: (item: AudiobookItem, startAtSeconds?: number) => void;
   toggleAudioPlayPause: () => void;
+  stopAudiobook: () => void;
+  stopAllAudio: () => void;
+  registerExternalAudioStop: (stopper: () => void) => () => void;
   seekAudioBy: (deltaSeconds: number) => void;
   seekAudioTo: (seconds: number) => void;
   setAudioRate: (rate: number) => void;
@@ -509,6 +512,50 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
   const [ttsError, setTtsError] = useState<string>('');
   const ttsQueueRef = useRef<string[]>([]);
   const ttsActiveSessionRef = useRef<number>(0);
+  const ttsUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const ttsStatusRef = useRef<'idle' | 'speaking' | 'paused'>('idle');
+  const isPlayingAudioRef = useRef<boolean>(false);
+  const externalAudioStoppersRef = useRef<Set<() => void>>(new Set());
+  const isStoppingExternalRef = useRef<boolean>(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioSessionRef = useRef<number>(0);
+  const suppressAudioErrorRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    ttsStatusRef.current = ttsStatus;
+  }, [ttsStatus]);
+
+  const registerExternalAudioStop = useCallback((stopper: () => void) => {
+    externalAudioStoppersRef.current.add(stopper);
+    return () => {
+      externalAudioStoppersRef.current.delete(stopper);
+    };
+  }, []);
+
+  const stopExternalAudio = useCallback(() => {
+    if (isStoppingExternalRef.current) return;
+    isStoppingExternalRef.current = true;
+    try {
+      externalAudioStoppersRef.current.forEach((stopper) => {
+        try {
+          stopper();
+        } catch {
+          // ignore individual stopper errors
+        }
+      });
+    } finally {
+      isStoppingExternalRef.current = false;
+    }
+  }, []);
+
+  const clearCurrentUtterance = useCallback(() => {
+    const active = ttsUtteranceRef.current;
+    if (active) {
+      active.onend = null;
+      active.onerror = null;
+      ttsUtteranceRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!ttsSupported) return;
@@ -531,23 +578,31 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
   const stopTts = useCallback(() => {
     ttsActiveSessionRef.current += 1;
     ttsQueueRef.current = [];
+    clearCurrentUtterance();
     if (ttsSupported) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore cancel errors on unsupported mobile engines
+      }
     }
     setTtsStatus('idle');
     setTtsLabel('');
-  }, [ttsSupported]);
+    setTtsError('');
+  }, [ttsSupported, clearCurrentUtterance]);
 
   const speakNextChunk = useCallback(
     (sessionId: number) => {
       if (!ttsSupported || sessionId !== ttsActiveSessionRef.current) return;
       const nextChunk = ttsQueueRef.current.shift();
       if (!nextChunk) {
+        clearCurrentUtterance();
         setTtsStatus('idle');
         setTtsLabel('');
         return;
       }
       const utterance = new SpeechSynthesisUtterance(nextChunk);
+      ttsUtteranceRef.current = utterance;
       const voice = voices.find((v) => v.voiceURI === selectedVoiceURI);
       if (voice) {
         utterance.voice = voice;
@@ -557,19 +612,21 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
       }
       utterance.rate = ttsRate;
       utterance.onend = () => {
-        if (sessionId === ttsActiveSessionRef.current) {
-          speakNextChunk(sessionId);
-        }
+        if (sessionId !== ttsActiveSessionRef.current) return;
+        speakNextChunk(sessionId);
       };
       utterance.onerror = (event) => {
+        if (sessionId !== ttsActiveSessionRef.current) return;
         if (event.error !== 'canceled' && event.error !== 'interrupted') {
           setTtsError('Pembacaan suara terhenti atau suara bahasa tidak tersedia di perangkat ini.');
         }
+        clearCurrentUtterance();
         setTtsStatus('idle');
+        setTtsLabel('');
       };
       window.speechSynthesis.speak(utterance);
     },
-    [ttsSupported, voices, selectedVoiceURI, ttsRate]
+    [ttsSupported, voices, selectedVoiceURI, ttsRate, clearCurrentUtterance]
   );
 
   const speakText = useCallback(
@@ -590,6 +647,15 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
         setTtsError('Tidak ada teks yang dapat dibacakan.');
         return;
       }
+      // Enforce single-source audio: pause global audiobook & stop other readers first
+      audioSessionRef.current += 1;
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+      setIsPlayingAudio(false);
+      stopExternalAudio();
+
+      clearCurrentUtterance();
       window.speechSynthesis.cancel();
       const nextSession = ttsActiveSessionRef.current + 1;
       ttsActiveSessionRef.current = nextSession;
@@ -598,7 +664,13 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
       setTtsLabel(label);
       speakNextChunk(nextSession);
     },
-    [globalSettings.available_features.read_aloud_tts, ttsSupported, speakNextChunk]
+    [
+      globalSettings.available_features.read_aloud_tts,
+      ttsSupported,
+      speakNextChunk,
+      stopExternalAudio,
+      clearCurrentUtterance,
+    ]
   );
 
   const speakMainContent = useCallback(() => {
@@ -639,11 +711,10 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
   const speakTypedCharacter = useCallback(
     (spokenText: string) => {
       if (!ttsSupported || !spokenText) return;
-      ttsActiveSessionRef.current += 1;
-      ttsQueueRef.current = [];
-      setTtsStatus('idle');
-      setTtsLabel('');
+      // Do not interrupt active audiobook or document read-aloud playback
+      if (isPlayingAudioRef.current || ttsStatusRef.current === 'speaking') return;
 
+      clearCurrentUtterance();
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(spokenText);
       const idVoice =
@@ -660,7 +731,7 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
       utterance.rate = Math.min(1.5, Math.max(1.0, ttsRate));
       window.speechSynthesis.speak(utterance);
     },
-    [ttsSupported, voices, selectedVoiceURI, ttsRate]
+    [ttsSupported, voices, selectedVoiceURI, ttsRate, clearCurrentUtterance]
   );
 
   useEffect(() => {
@@ -736,7 +807,6 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
   // =========================================================================
   // PERSISTENT GLOBAL AUDIOBOOK PLAYER (REAL HTML5 <audio> STREAM)
   // =========================================================================
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [activeAudiobook, setActiveAudiobook] = useState<AudiobookItem | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
@@ -747,6 +817,10 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
   const [audioError, setAudioError] = useState('');
   const pendingSeekRef = useRef<number | null>(null);
   const lastSavedPosRef = useRef<number>(-1);
+
+  useEffect(() => {
+    isPlayingAudioRef.current = isPlayingAudio;
+  }, [isPlayingAudio]);
 
   const savePlaybackProgress = useCallback(
     (audiobookId: string, positionSec: number, durationSec: number, completed = false) => {
@@ -785,16 +859,38 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
       if (isSameTrack) {
         if (typeof startAtSeconds === 'number' && Number.isFinite(el.duration)) {
           el.currentTime = Math.min(startAtSeconds, el.duration);
+          setAudioCurrentTime(el.currentTime);
         }
         if (el.paused) {
-          void el.play().catch(() => setAudioError('Gagal memutar berkas audio.'));
+          stopTts();
+          stopExternalAudio();
+          suppressAudioErrorRef.current = false;
+          const mySession = ++audioSessionRef.current;
+          void el.play().catch((err: unknown) => {
+            if (mySession !== audioSessionRef.current) return;
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setIsPlayingAudio(false);
+            setAudioError('Gagal memutar berkas audio.');
+          });
         } else {
+          audioSessionRef.current += 1;
           el.pause();
+          setIsPlayingAudio(false);
         }
         return;
       }
 
+      // Stop all other audio & speech before switching audiobook track
+      stopTts();
+      stopExternalAudio();
+
+      const mySession = ++audioSessionRef.current;
+      suppressAudioErrorRef.current = true;
+      el.pause();
+      suppressAudioErrorRef.current = false;
+
       setActiveAudiobook(item);
+      setIsPlayingAudio(false);
       setAudioCurrentTime(targetResume);
       setAudioDuration(item.duration_seconds || 0);
       pendingSeekRef.current = targetResume > 0 ? targetResume : null;
@@ -813,24 +909,77 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
       void el
         .play()
         .then(() => {
+          if (mySession !== audioSessionRef.current) {
+            el.pause();
+            return;
+          }
           announce(`Memutar audiobook: ${item.title}`);
         })
-        .catch(() => {
+        .catch((err: unknown) => {
+          if (mySession !== audioSessionRef.current) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setIsPlayingAudio(false);
           setAudioError('Pemutaran audio diblokir browser atau berkas audio tidak tersedia.');
         });
     },
-    [activeAudiobook, audioRate, audioVolume, audioMuted, announce]
+    [activeAudiobook, audioRate, audioVolume, audioMuted, announce, stopTts, stopExternalAudio]
   );
 
   const toggleAudioPlayPause = useCallback(() => {
     const el = audioRef.current;
     if (!el || !activeAudiobook) return;
     if (el.paused) {
-      void el.play().catch(() => setAudioError('Gagal melanjutkan pemutaran audio.'));
+      setAudioError('');
+      stopTts();
+      stopExternalAudio();
+      suppressAudioErrorRef.current = false;
+      const mySession = ++audioSessionRef.current;
+      void el.play().catch((err: unknown) => {
+        if (mySession !== audioSessionRef.current) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setIsPlayingAudio(false);
+        setAudioError('Gagal melanjutkan pemutaran audio.');
+      });
     } else {
+      audioSessionRef.current += 1;
       el.pause();
+      setIsPlayingAudio(false);
     }
-  }, [activeAudiobook]);
+  }, [activeAudiobook, stopTts, stopExternalAudio]);
+
+  const stopAudiobook = useCallback(() => {
+    const el = audioRef.current;
+    const mySession = ++audioSessionRef.current;
+    suppressAudioErrorRef.current = true;
+    if (el) {
+      const lastTime = el.currentTime || 0;
+      const lastDur = el.duration || audioDuration;
+      el.pause();
+      if (activeAudiobook && lastTime > 0) {
+        savePlaybackProgress(activeAudiobook.id, lastTime, lastDur);
+      }
+      try {
+        el.currentTime = 0;
+      } catch {
+        // ignore if media not seekable yet
+      }
+    }
+    pendingSeekRef.current = null;
+    setIsPlayingAudio(false);
+    setAudioCurrentTime(0);
+    setAudioError('');
+    window.setTimeout(() => {
+      if (audioSessionRef.current === mySession) {
+        suppressAudioErrorRef.current = false;
+      }
+    }, 0);
+  }, [activeAudiobook, audioDuration, savePlaybackProgress]);
+
+  const stopAllAudio = useCallback(() => {
+    stopAudiobook();
+    stopTts();
+    stopExternalAudio();
+  }, [stopAudiobook, stopTts, stopExternalAudio]);
 
   const seekAudioBy = useCallback((deltaSeconds: number) => {
     const el = audioRef.current;
@@ -877,16 +1026,27 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
 
   const closeAudioPlayer = useCallback(() => {
     const el = audioRef.current;
-    if (el && activeAudiobook) {
-      savePlaybackProgress(activeAudiobook.id, el.currentTime, el.duration || audioDuration);
+    const mySession = ++audioSessionRef.current;
+    suppressAudioErrorRef.current = true;
+    if (el) {
+      if (activeAudiobook && el.currentTime > 0) {
+        savePlaybackProgress(activeAudiobook.id, el.currentTime, el.duration || audioDuration);
+      }
       el.pause();
       el.removeAttribute('src');
       el.load();
     }
+    pendingSeekRef.current = null;
     setActiveAudiobook(null);
     setIsPlayingAudio(false);
     setAudioCurrentTime(0);
     setAudioDuration(0);
+    setAudioError('');
+    window.setTimeout(() => {
+      if (audioSessionRef.current === mySession) {
+        suppressAudioErrorRef.current = false;
+      }
+    }, 0);
   }, [activeAudiobook, audioDuration, savePlaybackProgress]);
 
   return (
@@ -928,6 +1088,9 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
         audioError,
         playAudiobook,
         toggleAudioPlayPause,
+        stopAudiobook,
+        stopAllAudio,
+        registerExternalAudioStop,
         seekAudioBy,
         seekAudioTo,
         setAudioRate,
@@ -944,6 +1107,7 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
         preload="metadata"
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
+          if (!el.getAttribute('src')) return;
           if (Number.isFinite(el.duration) && el.duration > 0) {
             setAudioDuration(el.duration);
           }
@@ -953,10 +1117,14 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
             pendingSeekRef.current = null;
           }
         }}
-        onPlay={() => setIsPlayingAudio(true)}
+        onPlay={(e) => {
+          if (!e.currentTarget.getAttribute('src') || suppressAudioErrorRef.current) return;
+          setIsPlayingAudio(true);
+        }}
         onPause={(e) => {
           setIsPlayingAudio(false);
-          if (activeAudiobook) {
+          if (suppressAudioErrorRef.current) return;
+          if (activeAudiobook && e.currentTarget.getAttribute('src')) {
             savePlaybackProgress(
               activeAudiobook.id,
               e.currentTarget.currentTime,
@@ -966,6 +1134,7 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
         }}
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
+          if (!el.getAttribute('src') || suppressAudioErrorRef.current) return;
           setAudioCurrentTime(el.currentTime);
           if (activeAudiobook) {
             savePlaybackProgress(
@@ -977,6 +1146,7 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
         }}
         onEnded={(e) => {
           setIsPlayingAudio(false);
+          if (suppressAudioErrorRef.current || !e.currentTarget.getAttribute('src')) return;
           if (activeAudiobook) {
             savePlaybackProgress(
               activeAudiobook.id,
@@ -987,7 +1157,8 @@ export function AccessibilityProvider({ children }: { children: React.ReactNode 
             announce(`Audiobook selesai diputar: ${activeAudiobook.title}`);
           }
         }}
-        onError={() => {
+        onError={(e) => {
+          if (suppressAudioErrorRef.current || !e.currentTarget.getAttribute('src')) return;
           setIsPlayingAudio(false);
           setAudioError('Gagal memuat aliran berkas audio.');
         }}
