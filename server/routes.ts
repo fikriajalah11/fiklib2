@@ -247,6 +247,61 @@ function createNotification(
   ).run(`ntf-${crypto.randomUUID()}`, userId, loanId, type, title, message, new Date().toISOString());
 }
 
+function notifyAdmins(
+  loanId: string | null,
+  type: string,
+  title: string,
+  message: string
+): void {
+  const admins = db
+    .prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'active'")
+    .all() as { id: string }[];
+  for (const admin of admins) {
+    createNotification(admin.id, loanId, type, title, message);
+  }
+}
+
+function parseSafeIsoDate(raw: unknown, fallbackIso: string): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return fallbackIso;
+  const trimmed = raw.trim();
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? new Date(`${trimmed}T00:00:00.000Z`)
+    : new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+function getAdminLoanSummary() {
+  const counts = db
+    .prepare(
+      `SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN status = 'Menunggu Persetujuan' THEN 1 ELSE 0 END), 0) AS pendingLoans,
+        COALESCE(SUM(CASE WHEN status IN ('Sedang Dipinjam', 'Disetujui', 'Menunggu Pengembalian') THEN 1 ELSE 0 END), 0) AS activeLoans,
+        COALESCE(SUM(CASE WHEN status = 'Menunggu Pengembalian' THEN 1 ELSE 0 END), 0) AS returnRequestedLoans,
+        COALESCE(SUM(CASE WHEN status = 'Terlambat' THEN 1 ELSE 0 END), 0) AS overdueLoans,
+        COALESCE(SUM(CASE WHEN status = 'Dikembalikan' THEN 1 ELSE 0 END), 0) AS returnedLoans
+       FROM loans`
+    )
+    .get() as {
+    total: number;
+    pendingLoans: number;
+    activeLoans: number;
+    returnRequestedLoans: number;
+    overdueLoans: number;
+    returnedLoans: number;
+  };
+
+  const extRow = db
+    .prepare("SELECT COUNT(*) AS count FROM loan_extensions WHERE status = 'Menunggu'")
+    .get() as { count: number };
+
+  return {
+    ...counts,
+    pendingExtensions: extRow?.count || 0,
+  };
+}
+
 /**
  * Synchronizes overdue status against due_date + late_grace_days and generates
  * due_soon / overdue notifications without duplicating existing alerts.
@@ -297,6 +352,12 @@ function syncOverdueAndLoanNotifications(targetUserId?: string): void {
           'overdue',
           'Peminjaman Terlambat',
           `Peminjaman "${loan.dc_title}" (${loan.id}) telah melewati batas jatuh tempo. Harap segera lakukan pengembalian ke perpustakaan.`
+        );
+        notifyAdmins(
+          loan.id,
+          'admin_loan_overdue',
+          'Keterlambatan Peminjaman',
+          `Peminjaman "${loan.dc_title}" (${loan.id}) melewati jatuh tempo dan perlu tindak lanjut pengembalian.`
         );
       }
     } else if (diffDays >= 0 && diffDays <= 2) {
@@ -446,6 +507,7 @@ function constantTimeMatch(a: string, b: string): boolean {
 function computeLateFine(dueDateIso: string | null, settings: LoanSettingsRow) {
   if (!dueDateIso) return { lateDays: 0, fineAmount: 0 };
   const dueMs = new Date(dueDateIso).getTime();
+  if (Number.isNaN(dueMs)) return { lateDays: 0, fineAmount: 0 };
   const nowMs = Date.now();
   const dayMs = 1000 * 60 * 60 * 24;
   const rawDaysLate = Math.floor((nowMs - dueMs) / dayMs);
@@ -1533,6 +1595,7 @@ export function registerApiRoutes(app: express.Application): void {
         'INSERT INTO loan_items (id, loan_id, collection_id, quantity, created_at) VALUES (?, ?, ?, 1, ?)'
       ).run(`li-${crypto.randomUUID()}`, loanId, col.id, nowIso);
 
+      const borrowerLabel = req.user!.name || req.user!.email;
       if (needsApproval) {
         createNotification(
           uid,
@@ -1541,6 +1604,12 @@ export function registerApiRoutes(app: express.Application): void {
           'Permohonan Peminjaman Terkirim',
           `Permohonan peminjaman "${col.dc_title}" (${loanId}) sedang menunggu persetujuan petugas perpustakaan.`
         );
+        notifyAdmins(
+          loanId,
+          'admin_loan_requested',
+          'Permohonan Peminjaman Baru',
+          `${borrowerLabel} mengajukan peminjaman "${col.dc_title}" (${loanId}). Silakan tinjau dan setujui.`
+        );
       } else {
         createNotification(
           uid,
@@ -1548,6 +1617,12 @@ export function registerApiRoutes(app: express.Application): void {
           'loan_approved',
           'Peminjaman Otomatis Disetujui',
           `Peminjaman "${col.dc_title}" (${loanId}) aktif hingga ${new Date(dueDateIso).toLocaleDateString('id-ID')}.`
+        );
+        notifyAdmins(
+          loanId,
+          'admin_loan_auto_approved',
+          'Peminjaman Baru Aktif',
+          `${borrowerLabel} meminjam "${col.dc_title}" (${loanId}) secara otomatis. Jatuh tempo ${new Date(dueDateIso).toLocaleDateString('id-ID')}.`
         );
       }
     });
@@ -1570,9 +1645,13 @@ export function registerApiRoutes(app: express.Application): void {
 
   router.post('/loans/:id/cancel', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const uid = req.user!.id;
-    const loan = db.prepare('SELECT * FROM loans WHERE id = ? AND user_id = ?').get(req.params.id, uid) as
-      | { id: string; status: string }
-      | undefined;
+    const loan = db
+      .prepare(
+        `SELECT l.id, l.status, COALESCE(c.dc_title, l.collection_id) AS dc_title
+         FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+         WHERE l.id = ? AND l.user_id = ?`
+      )
+      .get(req.params.id, uid) as { id: string; status: string; dc_title: string } | undefined;
 
     if (!loan) {
       res.status(404).json({ error: 'Transaksi peminjaman tidak ditemukan.' });
@@ -1586,6 +1665,12 @@ export function registerApiRoutes(app: express.Application): void {
     db.prepare("UPDATE loans SET status = 'Dibatalkan', updated_at = ? WHERE id = ?").run(
       new Date().toISOString(),
       loan.id
+    );
+    notifyAdmins(
+      loan.id,
+      'admin_loan_cancelled',
+      'Permohonan Peminjaman Dibatalkan',
+      `${req.user!.name || req.user!.email} membatalkan permohonan "${loan.dc_title}" (${loan.id}).`
     );
     res.json({ ok: true });
   });
@@ -1661,6 +1746,12 @@ export function registerApiRoutes(app: express.Application): void {
       'Permohonan Perpanjangan Dikirim',
       `Pengajuan perpanjangan ${settings.extension_duration_days} hari untuk "${loan.dc_title}" sedang ditinjau admin.`
     );
+    notifyAdmins(
+      loan.id,
+      'admin_extension_requested',
+      'Permohonan Perpanjangan Peminjaman',
+      `${req.user!.name || req.user!.email} mengajukan perpanjangan ${settings.extension_duration_days} hari untuk "${loan.dc_title}" (${loan.id}).`
+    );
 
     res.status(201).json({ ok: true });
   });
@@ -1670,9 +1761,13 @@ export function registerApiRoutes(app: express.Application): void {
     requireAuth,
     (req: AuthenticatedRequest, res: Response) => {
       const uid = req.user!.id;
-      const loan = db.prepare('SELECT * FROM loans WHERE id = ? AND user_id = ?').get(req.params.id, uid) as
-        | { id: string; status: string }
-        | undefined;
+      const loan = db
+        .prepare(
+          `SELECT l.id, l.status, COALESCE(c.dc_title, l.collection_id) AS dc_title
+           FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+           WHERE l.id = ? AND l.user_id = ?`
+        )
+        .get(req.params.id, uid) as { id: string; status: string; dc_title: string } | undefined;
       if (!loan) {
         res.status(404).json({ error: 'Peminjaman tidak ditemukan.' });
         return;
@@ -1684,6 +1779,19 @@ export function registerApiRoutes(app: express.Application): void {
       db.prepare("UPDATE loans SET status = 'Menunggu Pengembalian', updated_at = ? WHERE id = ?").run(
         new Date().toISOString(),
         loan.id
+      );
+      createNotification(
+        uid,
+        loan.id,
+        'return_requested',
+        'Pengajuan Pengembalian Dicatat',
+        `Pengembalian "${loan.dc_title}" (${loan.id}) menunggu verifikasi petugas perpustakaan.`
+      );
+      notifyAdmins(
+        loan.id,
+        'admin_return_requested',
+        'Pengajuan Pengembalian Buku',
+        `${req.user!.name || req.user!.email} mengajukan pengembalian "${loan.dc_title}" (${loan.id}). Silakan verifikasi dan terima buku.`
       );
       res.json({ ok: true });
     }
@@ -1925,16 +2033,16 @@ export function registerApiRoutes(app: express.Application): void {
       )
       .get();
 
-    const loanStats = db
-      .prepare(
-        `SELECT
-          SUM(CASE WHEN status IN ('Sedang Dipinjam', 'Disetujui', 'Menunggu Pengembalian') THEN 1 ELSE 0 END) AS activeLoans,
-          SUM(CASE WHEN status = 'Menunggu Persetujuan' THEN 1 ELSE 0 END) AS pendingLoans,
-          SUM(CASE WHEN status = 'Dikembalikan' THEN 1 ELSE 0 END) AS totalReturns,
-          SUM(CASE WHEN status = 'Terlambat' THEN 1 ELSE 0 END) AS overdueLoans
-         FROM loans`
-      )
-      .get();
+    res.setHeader('Cache-Control', 'no-store');
+    const summary = getAdminLoanSummary();
+    const loanStats = {
+      activeLoans: summary.activeLoans,
+      pendingLoans: summary.pendingLoans,
+      returnRequestedLoans: summary.returnRequestedLoans,
+      pendingExtensions: summary.pendingExtensions,
+      totalReturns: summary.returnedLoans,
+      overdueLoans: summary.overdueLoans,
+    };
 
     const totalUsers = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number })
       .count;
@@ -2665,6 +2773,7 @@ export function registerApiRoutes(app: express.Application): void {
   // ADMIN LOANS & RETURNS MANAGEMENT
   // ─────────────────────────────────────────────────────────────
   router.get('/admin/loans', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     syncOverdueAndLoanNotifications();
 
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -2685,25 +2794,56 @@ export function registerApiRoutes(app: express.Application): void {
     }
     if (q) {
       const pattern = `%${q}%`;
-      conditions.push('(l.id LIKE ? OR u.name LIKE ? OR u.email LIKE ? OR c.dc_title LIKE ?)');
+      conditions.push(
+        '(l.id LIKE ? OR COALESCE(u.name, \'\') LIKE ? OR COALESCE(u.email, \'\') LIKE ? OR COALESCE(c.dc_title, \'\') LIKE ?)'
+      );
       params.push(pattern, pattern, pattern, pattern);
     }
 
+    const baseSelect = `
+      SELECT l.*,
+        COALESCE(u.name, 'Anggota FikLib') AS borrower_name,
+        COALESCE(u.email, '-') AS borrower_email,
+        COALESCE(u.affiliation, '-') AS borrower_affiliation,
+        COALESCE(u.department, '') AS borrower_department,
+        COALESCE(u.member_number, l.user_id) AS borrower_member_number,
+        COALESCE(c.dc_title, l.collection_id) AS dc_title,
+        COALESCE(c.dc_type, 'Buku') AS dc_type,
+        COALESCE(c.classification_number, '-') AS classification_number,
+        COALESCE(c.shelf_location, '-') AS shelf_location,
+        COALESCE(c.isbn, '') AS isbn,
+        COALESCE(c.stock_available, 0) AS stock_available,
+        COALESCE(c.stock_total, 0) AS stock_total
+       FROM loans l
+       LEFT JOIN users u ON u.id = l.user_id
+       LEFT JOIN collections c ON c.id = l.collection_id
+    `;
+
     const rows = db
-      .prepare(
-        `SELECT l.*,
-          u.name AS borrower_name, u.email AS borrower_email, u.affiliation AS borrower_affiliation,
-          u.department AS borrower_department, u.member_number AS borrower_member_number,
-          c.dc_title, c.dc_type, c.classification_number, c.shelf_location, c.isbn, c.stock_available, c.stock_total
-         FROM loans l
-         JOIN users u ON u.id = l.user_id
-         JOIN collections c ON c.id = l.collection_id
-         WHERE ${conditions.join(' AND ')}
-         ORDER BY l.created_at DESC`
-      )
+      .prepare(`${baseSelect} WHERE ${conditions.join(' AND ')} ORDER BY l.created_at DESC`)
       .all(...params) as Array<Record<string, unknown>>;
 
-    res.json({ loans: hydrateLoans(rows) });
+    const actionableRows = db
+      .prepare(
+        `${baseSelect}
+         WHERE l.status IN ('Menunggu Persetujuan', 'Menunggu Pengembalian', 'Terlambat', 'Sedang Dipinjam', 'Disetujui')
+         ORDER BY
+           CASE l.status
+             WHEN 'Menunggu Pengembalian' THEN 0
+             WHEN 'Menunggu Persetujuan' THEN 1
+             WHEN 'Terlambat' THEN 2
+             WHEN 'Sedang Dipinjam' THEN 3
+             ELSE 4
+           END,
+           l.created_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    res.json({
+      loans: hydrateLoans(rows),
+      actionableLoans: hydrateLoans(actionableRows),
+      summary: getAdminLoanSummary(),
+    });
   });
 
   router.post(
@@ -2717,7 +2857,9 @@ export function registerApiRoutes(app: express.Application): void {
       const approveTx = db.transaction(() => {
         const loan = db
           .prepare(
-            'SELECT l.*, c.dc_title FROM loans l JOIN collections c ON c.id = l.collection_id WHERE l.id = ?'
+            `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title
+             FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+             WHERE l.id = ?`
           )
           .get(loanId) as
           | { id: string; user_id: string; collection_id: string; status: string; dc_title: string }
@@ -2737,22 +2879,36 @@ export function registerApiRoutes(app: express.Application): void {
           throw new Error('Stok koleksi fisik habis, tidak dapat menyetujui peminjaman.');
         }
 
-        const dur = Math.max(1, Number(duration_days) || settings.loan_duration_days);
-        const loanDateIso =
-          typeof loan_date === 'string' && loan_date
-            ? new Date(loan_date).toISOString()
-            : new Date().toISOString();
-        const dueDateIso =
-          typeof due_date === 'string' && due_date
-            ? new Date(due_date).toISOString()
-            : new Date(new Date(loanDateIso).getTime() + dur * 24 * 60 * 60 * 1000).toISOString();
+        const parsedDur = Number(duration_days);
+        const dur =
+          Number.isFinite(parsedDur) && parsedDur >= 1
+            ? Math.floor(parsedDur)
+            : settings.loan_duration_days;
+
+        const nowIso = new Date().toISOString();
+        const loanDateIso = parseSafeIsoDate(loan_date, nowIso);
+        if (!loanDateIso) {
+          throw new Error('Format tanggal pinjam tidak valid.');
+        }
+
+        const defaultDueIso = new Date(
+          new Date(loanDateIso).getTime() + dur * 24 * 60 * 60 * 1000
+        ).toISOString();
+        const dueDateIso = parseSafeIsoDate(due_date, defaultDueIso);
+        if (!dueDateIso) {
+          throw new Error('Format tanggal jatuh tempo tidak valid.');
+        }
+        if (new Date(dueDateIso).getTime() < new Date(loanDateIso).getTime()) {
+          throw new Error('Tanggal jatuh tempo tidak boleh lebih awal dari tanggal pinjam.');
+        }
+
         const nextStatus = status === 'Disetujui' ? 'Disetujui' : 'Sedang Dipinjam';
 
         db.prepare(
           `UPDATE loans SET
             loan_date = ?, due_date = ?, duration_days = ?, status = ?, approved_by = ?, updated_at = ?
            WHERE id = ?`
-        ).run(loanDateIso, dueDateIso, dur, nextStatus, req.user!.id, new Date().toISOString(), loan.id);
+        ).run(loanDateIso, dueDateIso, dur, nextStatus, req.user!.id, nowIso, loan.id);
 
         createNotification(
           loan.user_id,
@@ -2765,7 +2921,20 @@ export function registerApiRoutes(app: express.Application): void {
 
       try {
         approveTx();
-        res.json({ ok: true });
+        const updatedRow = db
+          .prepare(
+            `SELECT l.*, COALESCE(u.name, 'Anggota FikLib') AS borrower_name,
+              COALESCE(u.email, '-') AS borrower_email, COALESCE(c.dc_title, l.collection_id) AS dc_title,
+              COALESCE(c.dc_type, 'Buku') AS dc_type, COALESCE(c.classification_number, '-') AS classification_number,
+              COALESCE(c.shelf_location, '-') AS shelf_location, COALESCE(c.isbn, '') AS isbn,
+              COALESCE(c.stock_available, 0) AS stock_available, COALESCE(c.stock_total, 0) AS stock_total
+             FROM loans l
+             LEFT JOIN users u ON u.id = l.user_id
+             LEFT JOIN collections c ON c.id = l.collection_id
+             WHERE l.id = ?`
+          )
+          .get(loanId) as Record<string, unknown> | undefined;
+        res.json({ ok: true, loan: updatedRow ? hydrateLoans([updatedRow])[0] : null });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyetujui.' });
       }
@@ -2779,7 +2948,9 @@ export function registerApiRoutes(app: express.Application): void {
       const { reason } = req.body ?? {};
       const loan = db
         .prepare(
-          'SELECT l.*, c.dc_title FROM loans l JOIN collections c ON c.id = l.collection_id WHERE l.id = ?'
+          `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title
+           FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+           WHERE l.id = ?`
         )
         .get(req.params.id) as
         | { id: string; user_id: string; status: string; dc_title: string }
@@ -2825,7 +2996,9 @@ export function registerApiRoutes(app: express.Application): void {
       const extendTx = db.transaction(() => {
         const loan = db
           .prepare(
-            'SELECT l.*, c.dc_title FROM loans l JOIN collections c ON c.id = l.collection_id WHERE l.id = ?'
+            `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title
+             FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+             WHERE l.id = ?`
           )
           .get(req.params.id) as
           | {
@@ -2843,11 +3016,22 @@ export function registerApiRoutes(app: express.Application): void {
           throw new Error('Peminjaman ini tidak dalam status aktif untuk diperpanjang.');
         }
 
-        const days = Math.max(1, Number(extra_days) || settings.extension_duration_days);
-        const nextDue =
-          typeof new_due_date === 'string' && new_due_date
-            ? new Date(new_due_date).toISOString()
-            : new Date(new Date(loan.due_date).getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+        const baseDueMs = new Date(loan.due_date).getTime();
+        if (Number.isNaN(baseDueMs)) {
+          throw new Error('Tanggal jatuh tempo sebelumnya tidak valid.');
+        }
+
+        const parsedDays = Number(extra_days);
+        const days =
+          Number.isFinite(parsedDays) && parsedDays >= 1
+            ? Math.floor(parsedDays)
+            : settings.extension_duration_days;
+
+        const defaultNextDue = new Date(baseDueMs + days * 24 * 60 * 60 * 1000).toISOString();
+        const nextDue = parseSafeIsoDate(new_due_date, defaultNextDue);
+        if (!nextDue) {
+          throw new Error('Format tanggal jatuh tempo baru tidak valid.');
+        }
 
         const pendingExt = db
           .prepare("SELECT id FROM loan_extensions WHERE loan_id = ? AND status = 'Menunggu'")
@@ -2859,7 +3043,9 @@ export function registerApiRoutes(app: express.Application): void {
             "UPDATE loan_extensions SET status = 'Disetujui', new_due_date = ?, admin_note = ?, reviewed_by = ? WHERE id = ?"
           ).run(
             nextDue,
-            typeof admin_note === 'string' ? admin_note.trim().slice(0, 300) : 'Disetujui admin',
+            typeof admin_note === 'string' && admin_note.trim()
+              ? admin_note.trim().slice(0, 300)
+              : 'Disetujui admin',
             req.user!.id,
             pendingExt.id
           );
@@ -2944,10 +3130,15 @@ export function registerApiRoutes(app: express.Application): void {
       const condition = validConditions.has(book_condition) ? book_condition : 'Baik';
       const settings = getLoanSettings();
 
+      let createdReturnId = '';
+      let updatedStock = 0;
+
       const returnTx = db.transaction(() => {
         const loan = db
           .prepare(
-            'SELECT l.*, c.dc_title FROM loans l JOIN collections c ON c.id = l.collection_id WHERE l.id = ?'
+            `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title
+             FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+             WHERE l.id = ?`
           )
           .get(req.params.id) as
           | {
@@ -2960,7 +3151,12 @@ export function registerApiRoutes(app: express.Application): void {
             }
           | undefined;
 
-        if (!loan) throw new Error('Transaksi peminjaman tidak ditemukan.');
+        if (!loan) {
+          throw new Error('Transaksi peminjaman tidak ditemukan.');
+        }
+        if (loan.status === 'Dikembalikan') {
+          throw new Error('Peminjaman ini sudah diproses pengembalian sebelumnya.');
+        }
         if (
           !['Sedang Dipinjam', 'Disetujui', 'Menunggu Pengembalian', 'Terlambat'].includes(
             loan.status
@@ -2969,29 +3165,50 @@ export function registerApiRoutes(app: express.Application): void {
           throw new Error('Transaksi ini tidak dalam status dapat dikembalikan.');
         }
 
+        const existingReturn = db
+          .prepare('SELECT id FROM returns WHERE loan_id = ? LIMIT 1')
+          .get(loan.id) as { id: string } | undefined;
+        if (existingReturn) {
+          throw new Error('Catatan pengembalian untuk transaksi ini sudah tersedia.');
+        }
+
         const { lateDays, fineAmount } = computeLateFine(loan.due_date, settings);
-        const finalFine =
-          fine_override !== undefined && fine_override !== ''
-            ? Math.max(0, Number(fine_override) || 0)
-            : fineAmount;
+        const hasValidOverride =
+          fine_override !== undefined &&
+          fine_override !== null &&
+          String(fine_override).trim() !== '' &&
+          Number.isFinite(Number(fine_override));
+        const finalFine = hasValidOverride
+          ? Math.max(0, Math.round(Number(fine_override)))
+          : fineAmount;
 
         const now = new Date().toISOString();
 
         if (condition !== 'Hilang') {
           db.prepare(
-            'UPDATE collections SET stock_available = MIN(stock_total, stock_available + 1) WHERE id = ?'
+            'UPDATE collections SET stock_available = CASE WHEN stock_total > 0 THEN MIN(stock_total, stock_available + 1) ELSE stock_available + 1 END WHERE id = ?'
           ).run(loan.collection_id);
         }
+
+        const colAfter = db
+          .prepare('SELECT stock_available FROM collections WHERE id = ?')
+          .get(loan.collection_id) as { stock_available: number } | undefined;
+        updatedStock = colAfter?.stock_available ?? 0;
 
         db.prepare(
           "UPDATE loans SET status = 'Dikembalikan', returned_date = ?, updated_at = ? WHERE id = ?"
         ).run(now, now, loan.id);
 
         db.prepare(
+          "UPDATE loan_extensions SET status = 'Ditolak', admin_note = 'Peminjaman telah dikembalikan.', reviewed_by = ? WHERE loan_id = ? AND status = 'Menunggu'"
+        ).run(req.user!.id, loan.id);
+
+        createdReturnId = `ret-${crypto.randomUUID()}`;
+        db.prepare(
           `INSERT INTO returns (id, loan_id, collection_id, user_id, returned_at, book_condition, late_days, fine_amount, condition_note, processed_by, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
-          `ret-${crypto.randomUUID()}`,
+          createdReturnId,
           loan.id,
           loan.collection_id,
           loan.user_id,
@@ -3015,9 +3232,22 @@ export function registerApiRoutes(app: express.Application): void {
 
       try {
         returnTx();
-        res.json({ ok: true });
+        const returnRecord = db
+          .prepare('SELECT * FROM returns WHERE id = ?')
+          .get(createdReturnId);
+        res.json({
+          ok: true,
+          return_record: returnRecord || null,
+          stock_available: updatedStock,
+        });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memproses pengembalian.' });
+        const message = err instanceof Error ? err.message : 'Gagal memproses pengembalian.';
+        const statusCode = message.includes('tidak ditemukan')
+          ? 404
+          : message.includes('sudah')
+            ? 409
+            : 400;
+        res.status(statusCode).json({ error: message });
       }
     }
   );
@@ -3036,17 +3266,29 @@ export function registerApiRoutes(app: express.Application): void {
       });
       return;
     }
-    db.prepare('DELETE FROM loans WHERE id = ?').run(loan.id);
+    const delTx = db.transaction(() => {
+      db.prepare('DELETE FROM returns WHERE loan_id = ?').run(loan.id);
+      db.prepare('DELETE FROM loan_extensions WHERE loan_id = ?').run(loan.id);
+      db.prepare('DELETE FROM loan_items WHERE loan_id = ?').run(loan.id);
+      db.prepare('DELETE FROM notifications WHERE loan_id = ?').run(loan.id);
+      db.prepare('DELETE FROM loans WHERE id = ?').run(loan.id);
+    });
+    delTx();
     res.json({ ok: true });
   });
 
   router.get('/admin/returns', requireAdmin, (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const returns = db
       .prepare(
-        `SELECT r.*, u.name AS borrower_name, u.email AS borrower_email, c.dc_title, c.classification_number
+        `SELECT r.*,
+          COALESCE(u.name, 'Anggota FikLib') AS borrower_name,
+          COALESCE(u.email, '-') AS borrower_email,
+          COALESCE(c.dc_title, r.collection_id) AS dc_title,
+          COALESCE(c.classification_number, '-') AS classification_number
          FROM returns r
-         JOIN users u ON u.id = r.user_id
-         JOIN collections c ON c.id = r.collection_id
+         LEFT JOIN users u ON u.id = r.user_id
+         LEFT JOIN collections c ON c.id = r.collection_id
          ORDER BY r.returned_at DESC`
       )
       .all();
@@ -3056,11 +3298,14 @@ export function registerApiRoutes(app: express.Application): void {
   router.get('/admin/loans/export', requireAdmin, (_req: Request, res: Response) => {
     const rows = db
       .prepare(
-        `SELECT l.id, u.name AS borrower_name, u.email AS borrower_email, c.dc_title,
+        `SELECT l.id,
+          COALESCE(u.name, 'Anggota FikLib') AS borrower_name,
+          COALESCE(u.email, '-') AS borrower_email,
+          COALESCE(c.dc_title, l.collection_id) AS dc_title,
           l.request_date, l.loan_date, l.due_date, l.returned_date, l.status, l.extensions_count
          FROM loans l
-         JOIN users u ON u.id = l.user_id
-         JOIN collections c ON c.id = l.collection_id
+         LEFT JOIN users u ON u.id = l.user_id
+         LEFT JOIN collections c ON c.id = l.collection_id
          ORDER BY l.created_at DESC`
       )
       .all() as Array<Record<string, unknown>>;
@@ -3104,12 +3349,15 @@ export function registerApiRoutes(app: express.Application): void {
   });
 
   router.get('/admin/notifications', requireAdmin, (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     syncOverdueAndLoanNotifications();
     const notifications = db
       .prepare(
-        `SELECT n.*, u.name AS user_name, u.email AS user_email
+        `SELECT n.*,
+          COALESCE(u.name, 'Pengguna FikLib') AS user_name,
+          COALESCE(u.email, '-') AS user_email
          FROM notifications n
-         JOIN users u ON u.id = n.user_id
+         LEFT JOIN users u ON u.id = n.user_id
          ORDER BY n.created_at DESC
          LIMIT 80`
       )

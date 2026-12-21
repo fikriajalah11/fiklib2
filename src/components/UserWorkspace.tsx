@@ -264,6 +264,22 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
     }
   }, [user, loadWorkspaceData]);
 
+  // Keep user loans and notifications in sync when admin approves or processes returns
+  useEffect(() => {
+    if (!user) return;
+    const handleSync = () => {
+      if (document.visibilityState === 'visible') {
+        void loadWorkspaceData();
+      }
+    };
+    window.addEventListener('focus', handleSync);
+    document.addEventListener('visibilitychange', handleSync);
+    return () => {
+      window.removeEventListener('focus', handleSync);
+      document.removeEventListener('visibilitychange', handleSync);
+    };
+  }, [user, loadWorkspaceData]);
+
   if (!user) return null;
 
   const activeLoansList = loans.filter((l) =>
@@ -278,71 +294,87 @@ export function UserWorkspace({ onOpenDetail, onNavigate, onLoggedOut }: UserWor
 
   const handleQuickBorrow = async (collectionId: string) => {
     setActionFeedback(null);
-    const res = await apiFetch('/api/loans', {
-      method: 'POST',
-      body: JSON.stringify({ collection_id: collectionId }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const msg = data.error || 'Gagal mengajukan peminjaman.';
-      setActionFeedback({ type: 'err', text: msg });
-      announce(msg, 'assertive');
-    } else {
-      const msg = `Permohonan peminjaman (${data.loan?.id || ''}) berhasil dicatat.`;
-      setActionFeedback({ type: 'ok', text: msg });
-      announce(msg);
-      void loadWorkspaceData();
+    try {
+      const res = await apiFetch('/api/loans', {
+        method: 'POST',
+        body: JSON.stringify({ collection_id: collectionId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.error || 'Gagal mengajukan peminjaman.';
+        setActionFeedback({ type: 'err', text: msg });
+        announce(msg, 'assertive');
+      } else {
+        const msg = `Permohonan peminjaman (${data.loan?.id || ''}) berhasil dicatat.`;
+        setActionFeedback({ type: 'ok', text: msg });
+        announce(msg);
+        void loadWorkspaceData();
+      }
+    } catch {
+      setActionFeedback({ type: 'err', text: 'Gangguan jaringan saat mengajukan peminjaman.' });
     }
   };
 
   const handleCancelRequest = async (loanId: string) => {
     setActionFeedback(null);
-    const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/cancel`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setActionFeedback({ type: 'err', text: data.error || 'Gagal membatalkan permohonan.' });
-    } else {
-      setActionFeedback({ type: 'ok', text: 'Permohonan peminjaman berhasil dibatalkan.' });
-      void loadWorkspaceData();
+    try {
+      const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/cancel`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionFeedback({ type: 'err', text: data.error || 'Gagal membatalkan permohonan.' });
+      } else {
+        setActionFeedback({ type: 'ok', text: 'Permohonan peminjaman berhasil dibatalkan.' });
+        void loadWorkspaceData();
+      }
+    } catch {
+      setActionFeedback({ type: 'err', text: 'Gangguan jaringan saat membatalkan permohonan.' });
     }
   };
 
   const handleRequestExtension = async (loanId: string) => {
     setActionFeedback(null);
-    const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/extend`, {
-      method: 'POST',
-      body: JSON.stringify({ reason: extensionReason }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setActionFeedback({ type: 'err', text: data.error || 'Gagal mengajukan perpanjangan.' });
-    } else {
-      setExtendingLoanId(null);
-      setExtensionReason('');
-      setActionFeedback({
-        type: 'ok',
-        text: 'Permohonan perpanjangan telah dikirim ke petugas perpustakaan.',
+    try {
+      const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/extend`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: extensionReason }),
       });
-      void loadWorkspaceData();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionFeedback({ type: 'err', text: data.error || 'Gagal mengajukan perpanjangan.' });
+      } else {
+        setExtendingLoanId(null);
+        setExtensionReason('');
+        setActionFeedback({
+          type: 'ok',
+          text: 'Permohonan perpanjangan telah dikirim ke petugas perpustakaan.',
+        });
+        void loadWorkspaceData();
+      }
+    } catch {
+      setActionFeedback({ type: 'err', text: 'Gangguan jaringan saat mengajukan perpanjangan.' });
     }
   };
 
   const handleRequestReturn = async (loanId: string) => {
     setActionFeedback(null);
-    const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/request-return`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setActionFeedback({ type: 'err', text: data.error || 'Gagal mengajukan pengembalian.' });
-    } else {
-      setActionFeedback({
-        type: 'ok',
-        text: 'Status diperbarui menjadi Menunggu Pengembalian. Silakan serahkan buku ke loket sirkulasi.',
+    try {
+      const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/request-return`, {
+        method: 'POST',
       });
-      void loadWorkspaceData();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionFeedback({ type: 'err', text: data.error || 'Gagal mengajukan pengembalian.' });
+      } else {
+        setActionFeedback({
+          type: 'ok',
+          text: 'Status diperbarui menjadi Menunggu Pengembalian. Silakan serahkan buku ke loket sirkulasi.',
+        });
+        void loadWorkspaceData();
+      }
+    } catch {
+      setActionFeedback({ type: 'err', text: 'Gangguan jaringan saat mengajukan pengembalian.' });
     }
   };
 

@@ -231,7 +231,7 @@ export function DocumentDetailPage({
         method: 'POST',
         body: JSON.stringify({ collection_id: item.id, notes: loanNotes }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = data.error || 'Gagal mengajukan peminjaman.';
         setBorrowError(errMsg);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Accessibility,
+  AlertCircle,
   BarChart3,
   Bell,
   BookMarked,
@@ -18,6 +19,7 @@ import {
   Headphones,
   LogOut,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
@@ -76,6 +78,8 @@ interface AdminOverviewData {
   loanStats: {
     activeLoans: number;
     pendingLoans: number;
+    returnRequestedLoans?: number;
+    pendingExtensions?: number;
     totalReturns: number;
     overdueLoans: number;
   };
@@ -166,11 +170,33 @@ export function AdminDashboard({
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [usersList, setUsersList] = useState<User[]>([]);
   const [loans, setLoans] = useState<LoanRecord[]>([]);
+  const [actionableLoans, setActionableLoans] = useState<LoanRecord[]>([]);
+  const [loanSummary, setLoanSummary] = useState<{
+    total: number;
+    pendingLoans: number;
+    activeLoans: number;
+    returnRequestedLoans: number;
+    overdueLoans: number;
+    returnedLoans: number;
+    pendingExtensions: number;
+  }>({
+    total: 0,
+    pendingLoans: 0,
+    activeLoans: 0,
+    returnRequestedLoans: 0,
+    overdueLoans: 0,
+    returnedLoans: 0,
+    pendingExtensions: 0,
+  });
   const [returnsList, setReturnsList] = useState<ReturnRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [reports, setReports] = useState<ReportData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [loanSubmitting, setLoanSubmitting] = useState(false);
 
   // Collection filters & modal
   const [collectionSearch, setCollectionSearch] = useState('');
@@ -264,8 +290,13 @@ export function AdminDashboard({
   // Report filters
   const [reportYear, setReportYear] = useState('');
 
-  const loadAllAdminData = useCallback(async () => {
-    setLoading(true);
+  const loadAllAdminData = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const colParams = new URLSearchParams();
       if (collectionSearch.trim()) colParams.set('q', collectionSearch.trim());
@@ -294,40 +325,95 @@ export function AdminDashboard({
         repRes,
         siteRes,
       ] = await Promise.all([
-        apiFetch('/api/admin/overview'),
-        apiFetch(`/api/admin/collections?${colParams.toString()}`),
+        apiFetch('/api/admin/overview', { cache: 'no-store' }),
+        apiFetch(`/api/admin/collections?${colParams.toString()}`, { cache: 'no-store' }),
         fetch('/api/categories'),
         fetch('/api/authors'),
         fetch('/api/subjects'),
-        apiFetch('/api/admin/users'),
-        apiFetch(`/api/admin/loans?${loanParams.toString()}`),
-        apiFetch('/api/admin/returns'),
+        apiFetch('/api/admin/users', { cache: 'no-store' }),
+        apiFetch(`/api/admin/loans?${loanParams.toString()}`, { cache: 'no-store' }),
+        apiFetch('/api/admin/returns', { cache: 'no-store' }),
         fetch('/api/loan-policy'),
-        apiFetch('/api/admin/notifications'),
-        apiFetch(`/api/admin/reports?${repParams.toString()}`),
+        apiFetch('/api/admin/notifications', { cache: 'no-store' }),
+        apiFetch(`/api/admin/reports?${repParams.toString()}`, { cache: 'no-store' }),
         fetch('/api/site-settings'),
       ]);
 
-      if (ovRes.ok) setOverview(await ovRes.json());
-      if (colRes.ok) setCollections((await colRes.json()).collections || []);
-      if (catRes.ok) setCategories((await catRes.json()).categories || []);
-      if (authRes.ok) setAuthors((await authRes.json()).authors || []);
-      if (subRes.ok) setSubjects((await subRes.json()).subjects || []);
-      if (usrRes.ok) setUsersList((await usrRes.json()).users || []);
-      if (loanRes.ok) setLoans((await loanRes.json()).loans || []);
-      if (retRes.ok) setReturnsList((await retRes.json()).returns || []);
-      if (polRes.ok) {
-        const p = await polRes.json();
-        if (p.policy) setPolicyForm(p.policy);
+      if (ovRes.ok) {
+        const ovData = await ovRes.json().catch(() => null);
+        if (ovData) setOverview(ovData);
       }
-      if (ntfRes.ok) setNotifications((await ntfRes.json()).notifications || []);
-      if (repRes.ok) setReports(await repRes.json());
+      if (colRes.ok) {
+        const cData = await colRes.json().catch(() => null);
+        if (cData) setCollections(cData.collections || []);
+      }
+      if (catRes.ok) {
+        const catData = await catRes.json().catch(() => null);
+        if (catData) setCategories(catData.categories || []);
+      }
+      if (authRes.ok) {
+        const aData = await authRes.json().catch(() => null);
+        if (aData) setAuthors(aData.authors || []);
+      }
+      if (subRes.ok) {
+        const subData = await subRes.json().catch(() => null);
+        if (subData) setSubjects(subData.subjects || []);
+      }
+      if (usrRes.ok) {
+        const uData = await usrRes.json().catch(() => null);
+        if (uData) setUsersList(uData.users || []);
+      }
+      if (loanRes.ok) {
+        const lData = await loanRes.json().catch(() => null);
+        if (lData) {
+          setLoans(lData.loans || []);
+          setActionableLoans(lData.actionableLoans || lData.loans || []);
+          if (lData.summary) setLoanSummary(lData.summary);
+        }
+      } else if (!silent) {
+        const errData = await loanRes.json().catch(() => ({}));
+        setFeedback({
+          type: 'err',
+          text: errData.error || 'Gagal memuat data peminjaman terbaru dari server.',
+        });
+      }
+      if (retRes.ok) {
+        const rData = await retRes.json().catch(() => null);
+        if (rData) setReturnsList(rData.returns || []);
+      } else if (!silent) {
+        const errData = await retRes.json().catch(() => ({}));
+        setFeedback({
+          type: 'err',
+          text: errData.error || 'Gagal memuat data pengembalian dari server.',
+        });
+      }
+      if (polRes.ok) {
+        const p = await polRes.json().catch(() => null);
+        if (p?.policy) setPolicyForm(p.policy);
+      }
+      if (ntfRes.ok) {
+        const nData = await ntfRes.json().catch(() => null);
+        if (nData) setNotifications(nData.notifications || []);
+      }
+      if (repRes.ok) {
+        const rpData = await repRes.json().catch(() => null);
+        if (rpData) setReports(rpData);
+      }
       if (siteRes.ok) {
-        const s = await siteRes.json();
-        if (s.settings) setSiteForm(s.settings);
+        const s = await siteRes.json().catch(() => null);
+        if (s?.settings) setSiteForm(s.settings);
+      }
+      setLastSyncedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    } catch {
+      if (!silent) {
+        setFeedback({ type: 'err', text: 'Gagal terhubung ke server untuk memuat data admin.' });
       }
     } finally {
-      setLoading(false);
+      if (silent) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
   }, [
     apiFetch,
@@ -344,6 +430,33 @@ export function AdminDashboard({
     if (user?.role === 'admin') {
       void loadAllAdminData();
     }
+  }, [user?.role, loadAllAdminData]);
+
+  // Keep admin circulation data fresh when users borrow or request returns from another tab/device
+  useEffect(() => {
+    if (user?.role !== 'admin') return;
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadAllAdminData({ silent: true });
+      }
+    }, 10000);
+
+    const handleFocus = () => {
+      void loadAllAdminData({ silent: true });
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadAllAdminData({ silent: true });
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [user?.role, loadAllAdminData]);
 
   useEffect(() => {
@@ -364,9 +477,29 @@ export function AdminDashboard({
   }
 
   const pendingQueue = collections.filter((c) => c.status === 'pending');
-  const activeOrReturnLoans = loans.filter((l) =>
+  const activeOrReturnLoans = actionableLoans.filter((l) =>
     ['Sedang Dipinjam', 'Disetujui', 'Menunggu Pengembalian', 'Terlambat'].includes(l.status)
   );
+  const pendingApprovalCount = loanSummary.pendingLoans || overview?.loanStats?.pendingLoans || 0;
+  const returnRequestedCount =
+    loanSummary.returnRequestedLoans || overview?.loanStats?.returnRequestedLoans || 0;
+  const pendingExtCount =
+    loanSummary.pendingExtensions || overview?.loanStats?.pendingExtensions || 0;
+  const overdueLoansCount = loanSummary.overdueLoans || overview?.loanStats?.overdueLoans || 0;
+  const adminIncomingAlerts = notifications.filter(
+    (n) => n.user_id === user.id && n.type.startsWith('admin_')
+  );
+
+  const computeEstimatedReturnFine = (dueDateIso: string | null) => {
+    if (!dueDateIso) return { lateDays: 0, fineAmount: 0 };
+    const dueMs = new Date(dueDateIso).getTime();
+    if (Number.isNaN(dueMs)) return { lateDays: 0, fineAmount: 0 };
+    const rawDaysLate = Math.floor((Date.now() - dueMs) / (1000 * 60 * 60 * 24));
+    const lateDays = Math.max(0, rawDaysLate - (policyForm.late_grace_days || 0));
+    const fineAmount =
+      policyForm.fine_enabled && lateDays > 0 ? lateDays * (policyForm.fine_per_day || 0) : 0;
+    return { lateDays, fineAmount };
+  };
 
   // Handlers
   const handleDeleteCollection = async (item: CollectionItem) => {
@@ -521,133 +654,232 @@ export function AdminDashboard({
   };
 
   // Loan approval / reject / extend / return / delete
+  const addDaysToDateInput = (dateStr: string, days: number): string => {
+    const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+      ? new Date(`${dateStr}T00:00:00.000Z`)
+      : new Date();
+    const safeDays = Math.max(1, Number(days) || 1);
+    return new Date(base.getTime() + safeDays * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  };
+
   const openApproveModal = (loan: LoanRecord) => {
-    const today = new Date();
+    const todayStr = new Date().toISOString().slice(0, 10);
     const dur = policyForm.loan_duration_days || 7;
-    const due = new Date(today.getTime() + dur * 24 * 60 * 60 * 1000);
+    setModalError(null);
     setApproveLoanTarget(loan);
     setApproveDuration(dur);
-    setApproveLoanDate(today.toISOString().slice(0, 10));
-    setApproveDueDate(due.toISOString().slice(0, 10));
+    setApproveLoanDate(todayStr);
+    setApproveDueDate(addDaysToDateInput(todayStr, dur));
     setApproveStatus('Sedang Dipinjam');
   };
 
   const handleApproveLoan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approveLoanTarget) return;
+    if (!approveLoanTarget || loanSubmitting) return;
     setFeedback(null);
-    const res = await apiFetch(
-      `/api/admin/loans/${encodeURIComponent(approveLoanTarget.id)}/approve`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          loan_date: approveLoanDate,
-          due_date: approveDueDate,
-          duration_days: approveDuration,
-          status: approveStatus,
-        }),
+    setModalError(null);
+    setLoanSubmitting(true);
+    try {
+      const res = await apiFetch(
+        `/api/admin/loans/${encodeURIComponent(approveLoanTarget.id)}/approve`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            loan_date: approveLoanDate,
+            due_date: approveDueDate,
+            duration_days: approveDuration,
+            status: approveStatus,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setApproveLoanTarget(null);
+        setFeedback({ type: 'ok', text: 'Permohonan peminjaman disetujui dan stok diperbarui.' });
+        void loadAllAdminData({ silent: true });
+      } else {
+        const msg = data.error || 'Gagal menyetujui peminjaman.';
+        setModalError(msg);
+        setFeedback({ type: 'err', text: msg });
       }
-    );
-    const data = await res.json();
-    if (res.ok) {
-      setApproveLoanTarget(null);
-      setFeedback({ type: 'ok', text: 'Permohonan peminjaman disetujui dan stok diperbarui.' });
-      void loadAllAdminData();
-    } else {
-      setFeedback({ type: 'err', text: data.error || 'Gagal menyetujui peminjaman.' });
+    } catch {
+      const msg = 'Gangguan jaringan saat menyetujui peminjaman.';
+      setModalError(msg);
+      setFeedback({ type: 'err', text: msg });
+    } finally {
+      setLoanSubmitting(false);
     }
   };
 
   const handleRejectLoan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectLoanTarget) return;
-    const res = await apiFetch(
-      `/api/admin/loans/${encodeURIComponent(rejectLoanTarget.id)}/reject`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ reason: rejectLoanReason }),
+    if (!rejectLoanTarget || loanSubmitting) return;
+    setFeedback(null);
+    setModalError(null);
+    setLoanSubmitting(true);
+    try {
+      const res = await apiFetch(
+        `/api/admin/loans/${encodeURIComponent(rejectLoanTarget.id)}/reject`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: rejectLoanReason }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setRejectLoanTarget(null);
+        setRejectLoanReason('');
+        setFeedback({ type: 'ok', text: 'Permohonan peminjaman ditolak.' });
+        void loadAllAdminData({ silent: true });
+      } else {
+        const msg = data.error || 'Gagal menolak permohonan peminjaman.';
+        setModalError(msg);
+        setFeedback({ type: 'err', text: msg });
       }
-    );
-    if (res.ok) {
-      setRejectLoanTarget(null);
-      setRejectLoanReason('');
-      setFeedback({ type: 'ok', text: 'Permohonan peminjaman ditolak.' });
-      void loadAllAdminData();
+    } catch {
+      const msg = 'Gangguan jaringan saat menolak permohonan peminjaman.';
+      setModalError(msg);
+      setFeedback({ type: 'err', text: msg });
+    } finally {
+      setLoanSubmitting(false);
     }
   };
 
   const handleExtendLoan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!extendLoanTarget) return;
-    const res = await apiFetch(
-      `/api/admin/loans/${encodeURIComponent(extendLoanTarget.id)}/extend`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ extra_days: extendDays, admin_note: extendNote }),
+    if (!extendLoanTarget || loanSubmitting) return;
+    setFeedback(null);
+    setModalError(null);
+    setLoanSubmitting(true);
+    try {
+      const res = await apiFetch(
+        `/api/admin/loans/${encodeURIComponent(extendLoanTarget.id)}/extend`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ extra_days: extendDays, admin_note: extendNote }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setExtendLoanTarget(null);
+        setExtendNote('');
+        setFeedback({ type: 'ok', text: 'Masa peminjaman berhasil diperpanjang.' });
+        void loadAllAdminData({ silent: true });
+      } else {
+        const msg = data.error || 'Gagal memperpanjang peminjaman.';
+        setModalError(msg);
+        setFeedback({ type: 'err', text: msg });
       }
-    );
-    const data = await res.json();
-    if (res.ok) {
-      setExtendLoanTarget(null);
-      setExtendNote('');
-      setFeedback({ type: 'ok', text: 'Masa peminjaman berhasil diperpanjang.' });
-      void loadAllAdminData();
-    } else {
-      setFeedback({ type: 'err', text: data.error || 'Gagal memperpanjang peminjaman.' });
+    } catch {
+      const msg = 'Gangguan jaringan saat memperpanjang peminjaman.';
+      setModalError(msg);
+      setFeedback({ type: 'err', text: msg });
+    } finally {
+      setLoanSubmitting(false);
     }
   };
 
   const handleRejectExtension = async (loanId: string) => {
-    const res = await apiFetch(
-      `/api/admin/loans/${encodeURIComponent(loanId)}/reject-extension`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ admin_note: 'Perpanjangan belum dapat disetujui.' }),
+    if (loanSubmitting) return;
+    setFeedback(null);
+    setLoanSubmitting(true);
+    try {
+      const res = await apiFetch(
+        `/api/admin/loans/${encodeURIComponent(loanId)}/reject-extension`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ admin_note: 'Perpanjangan belum dapat disetujui.' }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setFeedback({ type: 'ok', text: 'Permohonan perpanjangan ditolak.' });
+        void loadAllAdminData({ silent: true });
+      } else {
+        setFeedback({ type: 'err', text: data.error || 'Gagal menolak permohonan perpanjangan.' });
       }
-    );
-    if (res.ok) {
-      setFeedback({ type: 'ok', text: 'Permohonan perpanjangan ditolak.' });
-      void loadAllAdminData();
+    } catch {
+      setFeedback({ type: 'err', text: 'Gangguan jaringan saat menolak perpanjangan.' });
+    } finally {
+      setLoanSubmitting(false);
     }
   };
 
   const handleProcessReturn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!returnLoanTarget) return;
-    const res = await apiFetch(
-      `/api/admin/loans/${encodeURIComponent(returnLoanTarget.id)}/return`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          book_condition: returnCondition,
-          condition_note: returnNote,
-          fine_override: returnFineOverride === '' ? undefined : Number(returnFineOverride),
-        }),
+    if (!returnLoanTarget || loanSubmitting) return;
+    setFeedback(null);
+    setModalError(null);
+    setLoanSubmitting(true);
+    try {
+      const trimmedFine = returnFineOverride.trim();
+      const parsedFine = trimmedFine === '' ? undefined : Number(trimmedFine);
+      if (parsedFine !== undefined && (!Number.isFinite(parsedFine) || parsedFine < 0)) {
+        const msg = 'Nominal denda penyesuaian harus berupa angka 0 atau lebih.';
+        setModalError(msg);
+        setLoanSubmitting(false);
+        return;
       }
-    );
-    const data = await res.json();
-    if (res.ok) {
-      setReturnLoanTarget(null);
-      setReturnCondition('Baik');
-      setReturnNote('');
-      setReturnFineOverride('');
-      setFeedback({ type: 'ok', text: 'Pengembalian buku diproses dan stok diperbarui.' });
-      void loadAllAdminData();
-    } else {
-      setFeedback({ type: 'err', text: data.error || 'Gagal memproses pengembalian.' });
+
+      const res = await apiFetch(
+        `/api/admin/loans/${encodeURIComponent(returnLoanTarget.id)}/return`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            book_condition: returnCondition,
+            condition_note: returnNote,
+            fine_override: parsedFine,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const stockText =
+          typeof data.stock_available === 'number'
+            ? ` Stok tersedia kini: ${data.stock_available}.`
+            : '';
+        setReturnLoanTarget(null);
+        setReturnCondition('Baik');
+        setReturnNote('');
+        setReturnFineOverride('');
+        setFeedback({
+          type: 'ok',
+          text: `Pengembalian buku berhasil diproses (${returnCondition}).${stockText}`,
+        });
+        void loadAllAdminData({ silent: true });
+      } else {
+        const msg = data.error || 'Gagal memproses pengembalian.';
+        setModalError(msg);
+        setFeedback({ type: 'err', text: msg });
+      }
+    } catch {
+      const msg = 'Gangguan jaringan saat memproses pengembalian buku.';
+      setModalError(msg);
+      setFeedback({ type: 'err', text: msg });
+    } finally {
+      setLoanSubmitting(false);
     }
   };
 
   const handleDeleteLoan = async (loanId: string) => {
-    const res = await apiFetch(`/api/admin/loans/${encodeURIComponent(loanId)}`, {
-      method: 'DELETE',
-    });
-    const data = await res.json();
-    if (res.ok) {
-      setFeedback({ type: 'ok', text: 'Data transaksi peminjaman dihapus.' });
-      void loadAllAdminData();
-    } else {
-      setFeedback({ type: 'err', text: data.error || 'Gagal menghapus transaksi.' });
+    if (loanSubmitting) return;
+    setFeedback(null);
+    setLoanSubmitting(true);
+    try {
+      const res = await apiFetch(`/api/admin/loans/${encodeURIComponent(loanId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setFeedback({ type: 'ok', text: 'Data transaksi peminjaman dihapus.' });
+        void loadAllAdminData({ silent: true });
+      } else {
+        setFeedback({ type: 'err', text: data.error || 'Gagal menghapus transaksi.' });
+      }
+    } catch {
+      setFeedback({ type: 'err', text: 'Gangguan jaringan saat menghapus transaksi.' });
+    } finally {
+      setLoanSubmitting(false);
     }
   };
 
@@ -750,11 +982,21 @@ export function AdminDashboard({
       id: 'loans',
       label: 'Manajemen Peminjaman',
       icon: <BookMarked className="w-4 h-4" />,
-      badge: overview?.loanStats?.pendingLoans || 0,
+      badge: pendingApprovalCount + pendingExtCount,
     },
-    { id: 'returns', label: 'Pengembalian', icon: <RotateCcw className="w-4 h-4" /> },
+    {
+      id: 'returns',
+      label: 'Pengembalian',
+      icon: <RotateCcw className="w-4 h-4" />,
+      badge: returnRequestedCount > 0 ? returnRequestedCount : overdueLoansCount,
+    },
     { id: 'loan-settings', label: 'Pengaturan Peminjaman', icon: <Settings className="w-4 h-4" /> },
-    { id: 'notifications', label: 'Notifikasi', icon: <Bell className="w-4 h-4" /> },
+    {
+      id: 'notifications',
+      label: 'Notifikasi',
+      icon: <Bell className="w-4 h-4" />,
+      badge: adminIncomingAlerts.filter((n) => !n.is_read).length,
+    },
     { id: 'reports', label: 'Laporan', icon: <FileSpreadsheet className="w-4 h-4" /> },
     { id: 'accessibility', label: 'Aksesibilitas & Tema', icon: <Accessibility className="w-4 h-4" /> },
     { id: 'site-settings', label: 'Pengaturan Website', icon: <Globe className="w-4 h-4" /> },
@@ -846,6 +1088,17 @@ export function AdminDashboard({
           <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center">
             <button
               type="button"
+              onClick={() => void loadAllAdminData({ silent: true })}
+              disabled={refreshing || loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[var(--fl-ink)] bg-[var(--fl-surface)] border border-[var(--fl-border)] hover:border-[var(--fl-accent)] rounded-lg transition-colors whitespace-nowrap min-h-[42px] disabled:opacity-60"
+              title={lastSyncedAt ? `Terakhir diperbarui pukul ${lastSyncedAt}` : 'Muat ulang data dari server'}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              {refreshing ? 'Memuat...' : 'Muat Ulang'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setEditingItem(null);
                 setModalOpen(true);
@@ -886,6 +1139,48 @@ export function AdminDashboard({
         {/* 1. DASHBOARD OVERVIEW */}
         {activeTab === 'overview' && overview ? (
           <div className="space-y-6">
+            {pendingApprovalCount > 0 || returnRequestedCount > 0 || overdueLoansCount > 0 || pendingExtCount > 0 ? (
+              <div className="bg-[var(--fl-warn-bg)] border border-[var(--fl-warn-border)] text-[var(--fl-warn-fg)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-bold">Ada Aktivitas Sirkulasi yang Perlu Ditindaklanjuti</p>
+                    <p>
+                      {pendingApprovalCount > 0 ? `${pendingApprovalCount} permohonan pinjam baru` : ''}
+                      {pendingApprovalCount > 0 && (returnRequestedCount > 0 || overdueLoansCount > 0 || pendingExtCount > 0) ? ' · ' : ''}
+                      {returnRequestedCount > 0 ? `${returnRequestedCount} pengajuan pengembalian` : ''}
+                      {returnRequestedCount > 0 && (overdueLoansCount > 0 || pendingExtCount > 0) ? ' · ' : ''}
+                      {pendingExtCount > 0 ? `${pendingExtCount} permohonan perpanjangan` : ''}
+                      {pendingExtCount > 0 && overdueLoansCount > 0 ? ' · ' : ''}
+                      {overdueLoansCount > 0 ? `${overdueLoansCount} peminjaman terlambat` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {pendingApprovalCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoanStatusFilter('Menunggu Persetujuan');
+                        setActiveTab('loans');
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg"
+                    >
+                      Tinjau Peminjaman
+                    </button>
+                  ) : null}
+                  {returnRequestedCount > 0 || overdueLoansCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('returns')}
+                      className="px-3 py-1.5 text-xs font-semibold text-[var(--fl-ink)] bg-[var(--fl-surface)] border border-[var(--fl-border)] hover:border-[var(--fl-accent)] rounded-lg"
+                    >
+                      Proses Pengembalian
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
               <div className="bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-xl p-5">
                 <p className="text-xs text-[var(--fl-ink-muted)]">Total Koleksi</p>
@@ -1681,6 +1976,53 @@ export function AdminDashboard({
         {/* 6. MANAJEMEN PEMINJAMAN */}
         {activeTab === 'loans' ? (
           <div className="space-y-4">
+            {pendingApprovalCount > 0 || returnRequestedCount > 0 || pendingExtCount > 0 ? (
+              <div className="bg-[var(--fl-warn-bg)] border border-[var(--fl-warn-border)] text-[var(--fl-warn-fg)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-bold">Antrean Sirkulasi Aktif</p>
+                  <p>
+                    Menunggu Persetujuan: <strong>{pendingApprovalCount}</strong> · Menunggu Pengembalian:{' '}
+                    <strong>{returnRequestedCount}</strong> · Perpanjangan Menunggu:{' '}
+                    <strong>{pendingExtCount}</strong>
+                    {lastSyncedAt ? ` · Sinkron ${lastSyncedAt}` : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {pendingApprovalCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setLoanStatusFilter('Menunggu Persetujuan')}
+                      className="px-3 py-1.5 font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg"
+                    >
+                      Lihat Menunggu Persetujuan
+                    </button>
+                  ) : null}
+                  {returnRequestedCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setLoanStatusFilter('Menunggu Pengembalian')}
+                      className="px-3 py-1.5 font-semibold text-[var(--fl-ink)] bg-[var(--fl-surface)] border border-[var(--fl-border)] hover:border-[var(--fl-accent)] rounded-lg"
+                    >
+                      Lihat Pengajuan Kembali
+                    </button>
+                  ) : null}
+                  {(loanStatusFilter || loanSearch || loanDateFilter) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoanStatusFilter('');
+                        setLoanSearch('');
+                        setLoanDateFilter('');
+                      }}
+                      className="px-3 py-1.5 font-semibold text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)]"
+                    >
+                      Reset Filter
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
             <div className="bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-xl p-4 flex flex-col lg:flex-row gap-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-[var(--fl-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1713,6 +2055,15 @@ export function AdminDashboard({
                 <option value="Ditolak">Ditolak</option>
                 <option value="Dibatalkan">Dibatalkan</option>
               </select>
+              <button
+                type="button"
+                onClick={() => void loadAllAdminData({ silent: true })}
+                disabled={refreshing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--fl-ink)] bg-[var(--fl-bg)] border border-[var(--fl-border)] hover:border-[var(--fl-accent)] rounded-lg whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                Segarkan
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -1820,6 +2171,7 @@ export function AdminDashboard({
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    setModalError(null);
                                     setReturnLoanTarget(loan);
                                     setReturnCondition('Baik');
                                     setReturnNote('');
@@ -1832,6 +2184,7 @@ export function AdminDashboard({
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    setModalError(null);
                                     setExtendLoanTarget(loan);
                                     setExtendDays(policyForm.extension_duration_days || 5);
                                     setExtendNote('');
@@ -1874,10 +2227,25 @@ export function AdminDashboard({
         {activeTab === 'returns' ? (
           <div className="space-y-6">
             <div className="bg-[var(--fl-surface)] border border-[var(--fl-border)] rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-[var(--fl-border)]">
-                <h2 className="text-base font-bold text-[var(--fl-ink)]">
-                  Buku Aktif / Siap Diproses Pengembalian ({activeOrReturnLoans.length})
-                </h2>
+              <div className="px-6 py-4 border-b border-[var(--fl-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-[var(--fl-ink)]">
+                    Buku Aktif / Siap Diproses Pengembalian ({activeOrReturnLoans.length})
+                  </h2>
+                  <p className="text-xs text-[var(--fl-ink-muted)] mt-0.5">
+                    Menampilkan seluruh buku aktif tanpa terpengaruh filter di tab Peminjaman.
+                    {returnRequestedCount > 0 ? ` ${returnRequestedCount} buku diajukan kembali oleh peminjam.` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadAllAdminData({ silent: true })}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--fl-ink)] bg-[var(--fl-bg)] border border-[var(--fl-border)] hover:border-[var(--fl-accent)] rounded-lg shrink-0 self-start sm:self-center disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  Segarkan Antrean
+                </button>
               </div>
               {activeOrReturnLoans.length === 0 ? (
                 <div className="p-8 text-center text-sm text-[var(--fl-ink-muted)]">
@@ -1901,13 +2269,14 @@ export function AdminDashboard({
                         </div>
                         <p className="text-sm font-bold text-[var(--fl-ink)]">{loan.dc_title}</p>
                         <p className="text-xs text-[var(--fl-ink-muted)]">
-                          Peminjam: {loan.borrower_name} · Jatuh tempo:{' '}
+                          Peminjam: {loan.borrower_name} ({loan.borrower_email}) · Jatuh tempo:{' '}
                           {loan.due_date ? new Date(loan.due_date).toLocaleDateString('id-ID') : '-'}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => {
+                          setModalError(null);
                           setReturnLoanTarget(loan);
                           setReturnCondition('Baik');
                           setReturnNote('');
@@ -2598,28 +2967,59 @@ export function AdminDashboard({
                   <span className="text-[var(--fl-ink-muted)]">Catatan Peminjam:</span> {detailLoan.notes}
                 </p>
               ) : null}
+              {detailLoan.return_record ? (
+                <div className="pt-2 border-t border-[var(--fl-border)] space-y-1 bg-[var(--fl-ok-bg)]/50 rounded-lg p-3">
+                  <p className="font-bold text-[var(--fl-ok-fg)]">Ringkasan Pengembalian:</p>
+                  <p>
+                    Tanggal Kembali: {new Date(detailLoan.return_record.returned_at).toLocaleString('id-ID')}
+                  </p>
+                  <p>Kondisi Buku: <strong>{detailLoan.return_record.book_condition}</strong></p>
+                  <p>
+                    Keterlambatan / Denda: {detailLoan.return_record.late_days} hari · Rp{' '}
+                    {detailLoan.return_record.fine_amount.toLocaleString('id-ID')}
+                  </p>
+                  {detailLoan.return_record.condition_note ? (
+                    <p>Catatan: {detailLoan.return_record.condition_note}</p>
+                  ) : null}
+                </div>
+              ) : null}
               {detailLoan.extensions?.length > 0 ? (
                 <div className="pt-2 border-t border-[var(--fl-border)] space-y-1.5">
                   <p className="font-bold text-[var(--fl-ink)]">Riwayat Perpanjangan:</p>
                   {detailLoan.extensions.map((ex) => (
                     <div
                       key={ex.id}
-                      className="flex items-center justify-between bg-[var(--fl-bg)] border border-[var(--fl-border)] rounded p-2"
+                      className="flex items-center justify-between gap-2 bg-[var(--fl-bg)] border border-[var(--fl-border)] rounded p-2"
                     >
                       <span>
                         +{ex.requested_days} hari · {ex.status} ({ex.reason || 'Tanpa alasan'})
                       </span>
                       {ex.status === 'Menunggu' ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleRejectExtension(detailLoan.id);
-                            setDetailLoan(null);
-                          }}
-                          className="text-[var(--fl-err-fg)] font-semibold"
-                        >
-                          Tolak
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setExtendLoanTarget(detailLoan);
+                              setExtendDays(ex.requested_days || policyForm.extension_duration_days || 5);
+                              setExtendNote('Perpanjangan disetujui admin');
+                              setDetailLoan(null);
+                            }}
+                            className="text-[var(--fl-ok-fg)] font-semibold"
+                          >
+                            Setujui
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleRejectExtension(detailLoan.id);
+                              setDetailLoan(null);
+                            }}
+                            className="text-[var(--fl-err-fg)] font-semibold"
+                          >
+                            Tolak
+                          </button>
+                        </div>
                       ) : null}
                     </div>
                   ))}
@@ -2645,6 +3045,14 @@ export function AdminDashboard({
             <p className="text-xs text-[var(--fl-ink-muted)]">
               <strong>{approveLoanTarget.dc_title}</strong> oleh {approveLoanTarget.borrower_name}
             </p>
+            {modalError ? (
+              <div
+                role="alert"
+                className="text-xs rounded-lg px-3 py-2 border bg-[var(--fl-err-bg)] border-[var(--fl-err-border)] text-[var(--fl-err-fg)]"
+              >
+                {modalError}
+              </div>
+            ) : null}
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="block font-medium text-[var(--fl-ink)] mb-1">Tanggal Pinjam</label>
@@ -2652,7 +3060,13 @@ export function AdminDashboard({
                   type="date"
                   required
                   value={approveLoanDate}
-                  onChange={(e) => setApproveLoanDate(e.target.value)}
+                  onChange={(e) => {
+                    const nextLoanDate = e.target.value;
+                    setApproveLoanDate(nextLoanDate);
+                    if (nextLoanDate) {
+                      setApproveDueDate(addDaysToDateInput(nextLoanDate, approveDuration));
+                    }
+                  }}
                   className="w-full px-3 py-2 bg-[var(--fl-bg)] text-[var(--fl-ink)] border border-[var(--fl-border)] rounded-lg focus:outline-none focus:border-[var(--fl-accent)]"
                 />
               </div>
@@ -2672,7 +3086,13 @@ export function AdminDashboard({
                   type="number"
                   min={1}
                   value={approveDuration}
-                  onChange={(e) => setApproveDuration(Number(e.target.value))}
+                  onChange={(e) => {
+                    const nextDur = Math.max(1, Number(e.target.value) || 1);
+                    setApproveDuration(nextDur);
+                    if (approveLoanDate) {
+                      setApproveDueDate(addDaysToDateInput(approveLoanDate, nextDur));
+                    }
+                  }}
                   className="w-full px-3 py-2 bg-[var(--fl-bg)] text-[var(--fl-ink)] border border-[var(--fl-border)] rounded-lg tabular-nums focus:outline-none focus:border-[var(--fl-accent)]"
                 />
               </div>
@@ -2693,16 +3113,21 @@ export function AdminDashboard({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setApproveLoanTarget(null)}
-                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)]"
+                disabled={loanSubmitting}
+                onClick={() => {
+                  setModalError(null);
+                  setApproveLoanTarget(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg"
+                disabled={loanSubmitting}
+                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg disabled:opacity-60"
               >
-                Setujui Peminjaman
+                {loanSubmitting ? 'Memproses...' : 'Setujui Peminjaman'}
               </button>
             </div>
           </form>
@@ -2722,6 +3147,14 @@ export function AdminDashboard({
           >
             <h3 className="text-base font-bold text-[var(--fl-ink)]">Tolak Permohonan Peminjaman</h3>
             <p className="text-xs text-[var(--fl-ink-muted)]">{rejectLoanTarget.dc_title}</p>
+            {modalError ? (
+              <div
+                role="alert"
+                className="text-xs rounded-lg px-3 py-2 border bg-[var(--fl-err-bg)] border-[var(--fl-err-border)] text-[var(--fl-err-fg)]"
+              >
+                {modalError}
+              </div>
+            ) : null}
             <textarea
               rows={3}
               required
@@ -2733,16 +3166,21 @@ export function AdminDashboard({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setRejectLoanTarget(null)}
-                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)]"
+                disabled={loanSubmitting}
+                onClick={() => {
+                  setModalError(null);
+                  setRejectLoanTarget(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-err-fg)] hover:opacity-90 rounded-lg"
+                disabled={loanSubmitting}
+                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-err-fg)] hover:opacity-90 rounded-lg disabled:opacity-60"
               >
-                Tolak Permohonan
+                {loanSubmitting ? 'Memproses...' : 'Tolak Permohonan'}
               </button>
             </div>
           </form>
@@ -2764,6 +3202,14 @@ export function AdminDashboard({
             <p className="text-xs text-[var(--fl-ink-muted)]">
               <strong>{extendLoanTarget.dc_title}</strong> ({extendLoanTarget.borrower_name})
             </p>
+            {modalError ? (
+              <div
+                role="alert"
+                className="text-xs rounded-lg px-3 py-2 border bg-[var(--fl-err-bg)] border-[var(--fl-err-border)] text-[var(--fl-err-fg)]"
+              >
+                {modalError}
+              </div>
+            ) : null}
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-medium text-[var(--fl-ink)] mb-1">
@@ -2792,16 +3238,21 @@ export function AdminDashboard({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setExtendLoanTarget(null)}
-                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)]"
+                disabled={loanSubmitting}
+                onClick={() => {
+                  setModalError(null);
+                  setExtendLoanTarget(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg"
+                disabled={loanSubmitting}
+                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg disabled:opacity-60"
               >
-                Simpan Perpanjangan
+                {loanSubmitting ? 'Memproses...' : 'Simpan Perpanjangan'}
               </button>
             </div>
           </form>
@@ -2823,6 +3274,31 @@ export function AdminDashboard({
             <p className="text-xs text-[var(--fl-ink-muted)]">
               <strong>{returnLoanTarget.dc_title}</strong> ({returnLoanTarget.borrower_name})
             </p>
+            {(() => {
+              const est = computeEstimatedReturnFine(returnLoanTarget.due_date);
+              return (
+                <div className="text-xs rounded-lg px-3 py-2.5 bg-[var(--fl-bg)] border border-[var(--fl-border)] space-y-1">
+                  <p>
+                    Status saat ini: <strong>{returnLoanTarget.status}</strong> · Jatuh tempo:{' '}
+                    {returnLoanTarget.due_date
+                      ? new Date(returnLoanTarget.due_date).toLocaleDateString('id-ID')
+                      : '-'}
+                  </p>
+                  <p className="tabular-nums">
+                    Estimasi keterlambatan: <strong>{est.lateDays} hari</strong> · Denda otomatis:{' '}
+                    <strong>Rp {est.fineAmount.toLocaleString('id-ID')}</strong>
+                  </p>
+                </div>
+              );
+            })()}
+            {modalError ? (
+              <div
+                role="alert"
+                className="text-xs rounded-lg px-3 py-2 border bg-[var(--fl-err-bg)] border-[var(--fl-err-border)] text-[var(--fl-err-fg)]"
+              >
+                {modalError}
+              </div>
+            ) : null}
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-medium text-[var(--fl-ink)] mb-1">Kondisi Buku</label>
@@ -2868,16 +3344,21 @@ export function AdminDashboard({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setReturnLoanTarget(null)}
-                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)]"
+                disabled={loanSubmitting}
+                onClick={() => {
+                  setModalError(null);
+                  setReturnLoanTarget(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-[var(--fl-ink-muted)] hover:text-[var(--fl-ink)] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg"
+                disabled={loanSubmitting}
+                className="px-4 py-2 text-xs font-semibold text-[var(--fl-btn-fg)] bg-[var(--fl-accent-dark)] hover:bg-[var(--fl-accent-dark-hover)] rounded-lg disabled:opacity-60"
               >
-                Selesaikan Pengembalian
+                {loanSubmitting ? 'Memproses...' : 'Selesaikan Pengembalian'}
               </button>
             </div>
           </form>
