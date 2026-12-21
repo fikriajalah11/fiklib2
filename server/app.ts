@@ -1,5 +1,7 @@
 import express from 'express';
 import { hydrateAccountsFromRequest } from './accountVault.ts';
+import { hydrateCirculationFromRequest } from './circulationVault.ts';
+import { IS_SERVERLESS } from './config.ts';
 import { initializeDatabase } from './db.ts';
 import { registerApiRoutes } from './routes.ts';
 
@@ -22,6 +24,9 @@ export function createExpressApp(): express.Express {
 
   app.use('/api', (req, _res, next) => {
     hydrateAccountsFromRequest(req);
+    if (IS_SERVERLESS) {
+      hydrateCirculationFromRequest(req);
+    }
     next();
   });
 

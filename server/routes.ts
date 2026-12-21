@@ -10,6 +10,12 @@ import {
   syncAccountVaultCookie,
 } from './accountVault.ts';
 import {
+  hydrateCirculationStateFromSupabase,
+  pushCirculationStateToSupabase,
+  recordDeletedLoanId,
+  syncCirculationVaultCookie,
+} from './circulationVault.ts';
+import {
   type AuthenticatedRequest,
   extractSessionToken,
   getSetupStatus,
@@ -269,6 +275,15 @@ function parseSafeIsoDate(raw: unknown, fallbackIso: string): string | null {
     : new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toISOString();
+}
+
+function decodeLoanId(raw: string | undefined): string {
+  if (!raw) return '';
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw.trim();
+  }
 }
 
 function getAdminLoanSummary() {
@@ -1372,7 +1387,8 @@ export function registerApiRoutes(app: express.Application): void {
   // ─────────────────────────────────────────────────────────────
   // USER WORKSPACE: LOANS, FAVORITES, DOWNLOADS, NOTIFICATIONS
   // ─────────────────────────────────────────────────────────────
-  router.get('/user/dashboard', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  router.get('/user/dashboard', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    await hydrateCirculationStateFromSupabase();
     const uid = req.user!.id;
     syncOverdueAndLoanNotifications(uid);
 
@@ -1454,22 +1470,31 @@ export function registerApiRoutes(app: express.Application): void {
     });
   });
 
-  router.get('/user/loans', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  router.get('/user/loans', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    await hydrateCirculationStateFromSupabase();
     const uid = req.user!.id;
     syncOverdueAndLoanNotifications(uid);
     const rows = db
       .prepare(
-        `SELECT l.*, c.dc_title, c.dc_type, c.classification_number, c.shelf_location, c.isbn, c.cover_url
+        `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title,
+          COALESCE(c.dc_type, 'Buku') AS dc_type,
+          COALESCE(c.classification_number, '-') AS classification_number,
+          COALESCE(c.shelf_location, '-') AS shelf_location,
+          COALESCE(c.isbn, '') AS isbn,
+          COALESCE(c.cover_url, '') AS cover_url
          FROM loans l
-         JOIN collections c ON c.id = l.collection_id
+         LEFT JOIN collections c ON c.id = l.collection_id
          WHERE l.user_id = ?
          ORDER BY l.created_at DESC`
       )
       .all(uid) as Array<Record<string, unknown>>;
+    syncCirculationVaultCookie(req, res);
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ loans: hydrateLoans(rows) });
   });
 
-  router.post('/loans', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  router.post('/loans', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    await hydrateCirculationStateFromSupabase();
     const uid = req.user!.id;
     const { collection_id, notes } = req.body ?? {};
     if (typeof collection_id !== 'string' || !collection_id.trim()) {
@@ -1564,9 +1589,9 @@ export function registerApiRoutes(app: express.Application): void {
       if (!needsApproval) {
         const decResult = db
           .prepare(
-            'UPDATE collections SET stock_available = stock_available - 1, loans_count = loans_count + 1 WHERE id = ? AND stock_available > 0'
+            'UPDATE collections SET stock_available = stock_available - 1, loans_count = loans_count + 1, updated_at = ? WHERE id = ? AND stock_available > 0'
           )
-          .run(col.id);
+          .run(nowIso, col.id);
         if (decResult.changes === 0) {
           throw new Error('Stok buku baru saja habis. Silakan pilih koleksi lain.');
         }
@@ -1629,10 +1654,16 @@ export function registerApiRoutes(app: express.Application): void {
 
     try {
       createLoanTx();
+      syncCirculationVaultCookie(req, res);
+      await pushCirculationStateToSupabase();
       const created = db
         .prepare(
-          `SELECT l.*, c.dc_title, c.dc_type, c.classification_number, c.shelf_location, c.isbn
-           FROM loans l JOIN collections c ON c.id = l.collection_id WHERE l.id = ?`
+          `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title,
+            COALESCE(c.dc_type, 'Buku') AS dc_type,
+            COALESCE(c.classification_number, '-') AS classification_number,
+            COALESCE(c.shelf_location, '-') AS shelf_location,
+            COALESCE(c.isbn, '') AS isbn
+           FROM loans l LEFT JOIN collections c ON c.id = l.collection_id WHERE l.id = ?`
         )
         .get(loanId) as Record<string, unknown>;
       res.status(201).json({ loan: hydrateLoans([created])[0] });
@@ -1643,15 +1674,24 @@ export function registerApiRoutes(app: express.Application): void {
     }
   });
 
-  router.post('/loans/:id/cancel', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  router.post('/loans/:id/cancel', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const uid = req.user!.id;
-    const loan = db
-      .prepare(
-        `SELECT l.id, l.status, COALESCE(c.dc_title, l.collection_id) AS dc_title
-         FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
-         WHERE l.id = ? AND l.user_id = ?`
-      )
-      .get(req.params.id, uid) as { id: string; status: string; dc_title: string } | undefined;
+    const loanId = decodeLoanId(req.params.id);
+    const findUserLoan = () =>
+      db
+        .prepare(
+          `SELECT l.id, l.status, COALESCE(c.dc_title, l.collection_id) AS dc_title
+           FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+           WHERE l.id = ? AND l.user_id = ?`
+        )
+        .get(loanId, uid) as { id: string; status: string; dc_title: string } | undefined;
+
+    await hydrateCirculationStateFromSupabase();
+    let loan = findUserLoan();
+    if (!loan) {
+      await hydrateCirculationStateFromSupabase(true);
+      loan = findUserLoan();
+    }
 
     if (!loan) {
       res.status(404).json({ error: 'Transaksi peminjaman tidak ditemukan.' });
@@ -1672,29 +1712,40 @@ export function registerApiRoutes(app: express.Application): void {
       'Permohonan Peminjaman Dibatalkan',
       `${req.user!.name || req.user!.email} membatalkan permohonan "${loan.dc_title}" (${loan.id}).`
     );
+    syncCirculationVaultCookie(req, res);
+    await pushCirculationStateToSupabase();
     res.json({ ok: true });
   });
 
-  router.post('/loans/:id/extend', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  router.post('/loans/:id/extend', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const uid = req.user!.id;
+    const loanId = decodeLoanId(req.params.id);
     const { reason } = req.body ?? {};
     const settings = getLoanSettings();
 
-    const loan = db
-      .prepare(
-        `SELECT l.*, c.dc_title FROM loans l
-         JOIN collections c ON c.id = l.collection_id
-         WHERE l.id = ? AND l.user_id = ?`
-      )
-      .get(req.params.id, uid) as
-      | {
-          id: string;
-          status: string;
-          due_date: string | null;
-          extensions_count: number;
-          dc_title: string;
-        }
-      | undefined;
+    const findUserLoan = () =>
+      db
+        .prepare(
+          `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title FROM loans l
+           LEFT JOIN collections c ON c.id = l.collection_id
+           WHERE l.id = ? AND l.user_id = ?`
+        )
+        .get(loanId, uid) as
+        | {
+            id: string;
+            status: string;
+            due_date: string | null;
+            extensions_count: number;
+            dc_title: string;
+          }
+        | undefined;
+
+    await hydrateCirculationStateFromSupabase();
+    let loan = findUserLoan();
+    if (!loan) {
+      await hydrateCirculationStateFromSupabase(true);
+      loan = findUserLoan();
+    }
 
     if (!loan) {
       res.status(404).json({ error: 'Data peminjaman tidak ditemukan.' });
@@ -1753,21 +1804,33 @@ export function registerApiRoutes(app: express.Application): void {
       `${req.user!.name || req.user!.email} mengajukan perpanjangan ${settings.extension_duration_days} hari untuk "${loan.dc_title}" (${loan.id}).`
     );
 
+    syncCirculationVaultCookie(req, res);
+    await pushCirculationStateToSupabase();
     res.status(201).json({ ok: true });
   });
 
   router.post(
     '/loans/:id/request-return',
     requireAuth,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
       const uid = req.user!.id;
-      const loan = db
-        .prepare(
-          `SELECT l.id, l.status, COALESCE(c.dc_title, l.collection_id) AS dc_title
-           FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
-           WHERE l.id = ? AND l.user_id = ?`
-        )
-        .get(req.params.id, uid) as { id: string; status: string; dc_title: string } | undefined;
+      const loanId = decodeLoanId(req.params.id);
+      const findUserLoan = () =>
+        db
+          .prepare(
+            `SELECT l.id, l.status, COALESCE(c.dc_title, l.collection_id) AS dc_title
+             FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+             WHERE l.id = ? AND l.user_id = ?`
+          )
+          .get(loanId, uid) as { id: string; status: string; dc_title: string } | undefined;
+
+      await hydrateCirculationStateFromSupabase();
+      let loan = findUserLoan();
+      if (!loan) {
+        await hydrateCirculationStateFromSupabase(true);
+        loan = findUserLoan();
+      }
+
       if (!loan) {
         res.status(404).json({ error: 'Peminjaman tidak ditemukan.' });
         return;
@@ -1793,11 +1856,14 @@ export function registerApiRoutes(app: express.Application): void {
         'Pengajuan Pengembalian Buku',
         `${req.user!.name || req.user!.email} mengajukan pengembalian "${loan.dc_title}" (${loan.id}). Silakan verifikasi dan terima buku.`
       );
+      syncCirculationVaultCookie(req, res);
+      await pushCirculationStateToSupabase();
       res.json({ ok: true });
     }
   );
 
-  router.get('/user/notifications', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  router.get('/user/notifications', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    await hydrateCirculationStateFromSupabase();
     syncOverdueAndLoanNotifications(req.user!.id);
     const notifications = db
       .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 60')
@@ -1808,11 +1874,12 @@ export function registerApiRoutes(app: express.Application): void {
   router.patch(
     '/user/notifications/:id/read',
     requireAuth,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
       db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').run(
         req.params.id,
         req.user!.id
       );
+      await pushCirculationStateToSupabase();
       res.json({ ok: true });
     }
   );
@@ -1820,8 +1887,9 @@ export function registerApiRoutes(app: express.Application): void {
   router.post(
     '/user/notifications/read-all',
     requireAuth,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
       db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user!.id);
+      await pushCirculationStateToSupabase();
       res.json({ ok: true });
     }
   );
@@ -2015,7 +2083,9 @@ export function registerApiRoutes(app: express.Application): void {
   // ─────────────────────────────────────────────────────────────
   // ADMIN DASHBOARD, LOANS, RETURNS, SETTINGS & TAXONOMY
   // ─────────────────────────────────────────────────────────────
-  router.get('/admin/overview', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  router.get('/admin/overview', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    await hydrateUsersFromSupabase();
+    await hydrateCirculationStateFromSupabase();
     syncOverdueAndLoanNotifications();
 
     const totals = db
@@ -2772,8 +2842,10 @@ export function registerApiRoutes(app: express.Application): void {
   // ─────────────────────────────────────────────────────────────
   // ADMIN LOANS & RETURNS MANAGEMENT
   // ─────────────────────────────────────────────────────────────
-  router.get('/admin/loans', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  router.get('/admin/loans', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    await hydrateUsersFromSupabase();
+    await hydrateCirculationStateFromSupabase();
     syncOverdueAndLoanNotifications();
 
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -2839,6 +2911,7 @@ export function registerApiRoutes(app: express.Application): void {
       )
       .all() as Array<Record<string, unknown>>;
 
+    syncCirculationVaultCookie(req, res);
     res.json({
       loans: hydrateLoans(rows),
       actionableLoans: hydrateLoans(actionableRows),
@@ -2849,10 +2922,17 @@ export function registerApiRoutes(app: express.Application): void {
   router.post(
     '/admin/loans/:id/approve',
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const loanId = req.params.id;
+    async (req: AuthenticatedRequest, res: Response) => {
+      const loanId = decodeLoanId(req.params.id);
       const { loan_date, due_date, duration_days, status } = req.body ?? {};
       const settings = getLoanSettings();
+
+      await hydrateUsersFromSupabase();
+      await hydrateCirculationStateFromSupabase();
+      const existsLocal = db.prepare('SELECT id FROM loans WHERE id = ?').get(loanId);
+      if (!existsLocal) {
+        await hydrateCirculationStateFromSupabase(true);
+      }
 
       const approveTx = db.transaction(() => {
         const loan = db
@@ -2870,11 +2950,12 @@ export function registerApiRoutes(app: express.Application): void {
           throw new Error('Hanya permohonan berstatus Menunggu Persetujuan yang dapat disetujui.');
         }
 
+        const nowIso = new Date().toISOString();
         const dec = db
           .prepare(
-            'UPDATE collections SET stock_available = stock_available - 1, loans_count = loans_count + 1 WHERE id = ? AND stock_available > 0'
+            'UPDATE collections SET stock_available = stock_available - 1, loans_count = loans_count + 1, updated_at = ? WHERE id = ? AND stock_available > 0'
           )
-          .run(loan.collection_id);
+          .run(nowIso, loan.collection_id);
         if (dec.changes === 0) {
           throw new Error('Stok koleksi fisik habis, tidak dapat menyetujui peminjaman.');
         }
@@ -2885,7 +2966,6 @@ export function registerApiRoutes(app: express.Application): void {
             ? Math.floor(parsedDur)
             : settings.loan_duration_days;
 
-        const nowIso = new Date().toISOString();
         const loanDateIso = parseSafeIsoDate(loan_date, nowIso);
         if (!loanDateIso) {
           throw new Error('Format tanggal pinjam tidak valid.');
@@ -2921,6 +3001,8 @@ export function registerApiRoutes(app: express.Application): void {
 
       try {
         approveTx();
+        syncCirculationVaultCookie(req, res);
+        await pushCirculationStateToSupabase();
         const updatedRow = db
           .prepare(
             `SELECT l.*, COALESCE(u.name, 'Anggota FikLib') AS borrower_name,
@@ -2936,7 +3018,9 @@ export function registerApiRoutes(app: express.Application): void {
           .get(loanId) as Record<string, unknown> | undefined;
         res.json({ ok: true, loan: updatedRow ? hydrateLoans([updatedRow])[0] : null });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyetujui.' });
+        const message = err instanceof Error ? err.message : 'Gagal menyetujui.';
+        const statusCode = message.includes('tidak ditemukan') ? 404 : 400;
+        res.status(statusCode).json({ error: message });
       }
     }
   );
@@ -2944,17 +3028,26 @@ export function registerApiRoutes(app: express.Application): void {
   router.post(
     '/admin/loans/:id/reject',
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
+      const loanId = decodeLoanId(req.params.id);
       const { reason } = req.body ?? {};
-      const loan = db
-        .prepare(
-          `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title
-           FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
-           WHERE l.id = ?`
-        )
-        .get(req.params.id) as
-        | { id: string; user_id: string; status: string; dc_title: string }
-        | undefined;
+      const findLoan = () =>
+        db
+          .prepare(
+            `SELECT l.*, COALESCE(c.dc_title, l.collection_id) AS dc_title
+             FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
+             WHERE l.id = ?`
+          )
+          .get(loanId) as
+          | { id: string; user_id: string; status: string; dc_title: string }
+          | undefined;
+
+      await hydrateCirculationStateFromSupabase();
+      let loan = findLoan();
+      if (!loan) {
+        await hydrateCirculationStateFromSupabase(true);
+        loan = findLoan();
+      }
 
       if (!loan) {
         res.status(404).json({ error: 'Transaksi peminjaman tidak ditemukan.' });
@@ -2982,6 +3075,8 @@ export function registerApiRoutes(app: express.Application): void {
         `Permohonan "${loan.dc_title}" (${loan.id}) ditolak. Alasan: ${cleanReason}`
       );
 
+      syncCirculationVaultCookie(req, res);
+      await pushCirculationStateToSupabase();
       res.json({ ok: true });
     }
   );
@@ -2989,9 +3084,15 @@ export function registerApiRoutes(app: express.Application): void {
   router.post(
     '/admin/loans/:id/extend',
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
+      const loanId = decodeLoanId(req.params.id);
       const { extra_days, new_due_date, admin_note } = req.body ?? {};
       const settings = getLoanSettings();
+
+      await hydrateCirculationStateFromSupabase();
+      if (!db.prepare('SELECT id FROM loans WHERE id = ?').get(loanId)) {
+        await hydrateCirculationStateFromSupabase(true);
+      }
 
       const extendTx = db.transaction(() => {
         const loan = db
@@ -3000,7 +3101,7 @@ export function registerApiRoutes(app: express.Application): void {
              FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
              WHERE l.id = ?`
           )
-          .get(req.params.id) as
+          .get(loanId) as
           | {
               id: string;
               user_id: string;
@@ -3081,9 +3182,12 @@ export function registerApiRoutes(app: express.Application): void {
 
       try {
         extendTx();
+        syncCirculationVaultCookie(req, res);
+        await pushCirculationStateToSupabase();
         res.json({ ok: true });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperpanjang.' });
+        const message = err instanceof Error ? err.message : 'Gagal memperpanjang.';
+        res.status(message.includes('tidak ditemukan') ? 404 : 400).json({ error: message });
       }
     }
   );
@@ -3091,11 +3195,20 @@ export function registerApiRoutes(app: express.Application): void {
   router.post(
     '/admin/loans/:id/reject-extension',
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
+      const loanId = decodeLoanId(req.params.id);
       const { admin_note } = req.body ?? {};
-      const pendingExt = db
-        .prepare("SELECT * FROM loan_extensions WHERE loan_id = ? AND status = 'Menunggu'")
-        .get(req.params.id) as { id: string; user_id: string } | undefined;
+      const findExt = () =>
+        db
+          .prepare("SELECT * FROM loan_extensions WHERE loan_id = ? AND status = 'Menunggu'")
+          .get(loanId) as { id: string; user_id: string } | undefined;
+
+      await hydrateCirculationStateFromSupabase();
+      let pendingExt = findExt();
+      if (!pendingExt) {
+        await hydrateCirculationStateFromSupabase(true);
+        pendingExt = findExt();
+      }
 
       if (!pendingExt) {
         res.status(404).json({ error: 'Tidak ada permohonan perpanjangan yang menunggu.' });
@@ -3112,11 +3225,13 @@ export function registerApiRoutes(app: express.Application): void {
 
       createNotification(
         pendingExt.user_id,
-        req.params.id,
+        loanId,
         'extension_rejected',
         'Permohonan Perpanjangan Ditolak',
-        `Pengajuan perpanjangan untuk transaksi ${req.params.id} tidak disetujui. ${typeof admin_note === 'string' && admin_note.trim() ? `Catatan: ${admin_note.trim()}` : ''}`
+        `Pengajuan perpanjangan untuk transaksi ${loanId} tidak disetujui. ${typeof admin_note === 'string' && admin_note.trim() ? `Catatan: ${admin_note.trim()}` : ''}`
       );
+      syncCirculationVaultCookie(req, res);
+      await pushCirculationStateToSupabase();
       res.json({ ok: true });
     }
   );
@@ -3124,11 +3239,18 @@ export function registerApiRoutes(app: express.Application): void {
   router.post(
     '/admin/loans/:id/return',
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
+      const loanId = decodeLoanId(req.params.id);
       const { book_condition, condition_note, fine_override } = req.body ?? {};
       const validConditions = new Set(['Baik', 'Rusak Ringan', 'Rusak Berat', 'Hilang']);
       const condition = validConditions.has(book_condition) ? book_condition : 'Baik';
       const settings = getLoanSettings();
+
+      await hydrateUsersFromSupabase();
+      await hydrateCirculationStateFromSupabase();
+      if (!db.prepare('SELECT id FROM loans WHERE id = ?').get(loanId)) {
+        await hydrateCirculationStateFromSupabase(true);
+      }
 
       let createdReturnId = '';
       let updatedStock = 0;
@@ -3140,7 +3262,7 @@ export function registerApiRoutes(app: express.Application): void {
              FROM loans l LEFT JOIN collections c ON c.id = l.collection_id
              WHERE l.id = ?`
           )
-          .get(req.params.id) as
+          .get(loanId) as
           | {
               id: string;
               user_id: string;
@@ -3186,8 +3308,8 @@ export function registerApiRoutes(app: express.Application): void {
 
         if (condition !== 'Hilang') {
           db.prepare(
-            'UPDATE collections SET stock_available = CASE WHEN stock_total > 0 THEN MIN(stock_total, stock_available + 1) ELSE stock_available + 1 END WHERE id = ?'
-          ).run(loan.collection_id);
+            'UPDATE collections SET stock_available = CASE WHEN stock_total > 0 THEN MIN(stock_total, stock_available + 1) ELSE stock_available + 1 END, updated_at = ? WHERE id = ?'
+          ).run(now, loan.collection_id);
         }
 
         const colAfter = db
@@ -3232,6 +3354,8 @@ export function registerApiRoutes(app: express.Application): void {
 
       try {
         returnTx();
+        syncCirculationVaultCookie(req, res);
+        await pushCirculationStateToSupabase();
         const returnRecord = db
           .prepare('SELECT * FROM returns WHERE id = ?')
           .get(createdReturnId);
@@ -3252,10 +3376,18 @@ export function registerApiRoutes(app: express.Application): void {
     }
   );
 
-  router.delete('/admin/loans/:id', requireAdmin, (req: Request, res: Response) => {
-    const loan = db.prepare('SELECT id, status FROM loans WHERE id = ?').get(req.params.id) as
+  router.delete('/admin/loans/:id', requireAdmin, async (req: Request, res: Response) => {
+    const loanId = decodeLoanId(req.params.id);
+    await hydrateCirculationStateFromSupabase();
+    let loan = db.prepare('SELECT id, status FROM loans WHERE id = ?').get(loanId) as
       | { id: string; status: string }
       | undefined;
+    if (!loan) {
+      await hydrateCirculationStateFromSupabase(true);
+      loan = db.prepare('SELECT id, status FROM loans WHERE id = ?').get(loanId) as
+        | { id: string; status: string }
+        | undefined;
+    }
     if (!loan) {
       res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
       return;
@@ -3274,11 +3406,16 @@ export function registerApiRoutes(app: express.Application): void {
       db.prepare('DELETE FROM loans WHERE id = ?').run(loan.id);
     });
     delTx();
+    recordDeletedLoanId(loan.id);
+    syncCirculationVaultCookie(req, res);
+    await pushCirculationStateToSupabase();
     res.json({ ok: true });
   });
 
-  router.get('/admin/returns', requireAdmin, (_req: Request, res: Response) => {
+  router.get('/admin/returns', requireAdmin, async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    await hydrateUsersFromSupabase();
+    await hydrateCirculationStateFromSupabase();
     const returns = db
       .prepare(
         `SELECT r.*,
@@ -3292,10 +3429,13 @@ export function registerApiRoutes(app: express.Application): void {
          ORDER BY r.returned_at DESC`
       )
       .all();
+    syncCirculationVaultCookie(req, res);
     res.json({ returns });
   });
 
-  router.get('/admin/loans/export', requireAdmin, (_req: Request, res: Response) => {
+  router.get('/admin/loans/export', requireAdmin, async (_req: Request, res: Response) => {
+    await hydrateUsersFromSupabase();
+    await hydrateCirculationStateFromSupabase();
     const rows = db
       .prepare(
         `SELECT l.id,
@@ -3348,8 +3488,10 @@ export function registerApiRoutes(app: express.Application): void {
     res.send('\uFEFF' + csvLines.join('\n'));
   });
 
-  router.get('/admin/notifications', requireAdmin, (_req: Request, res: Response) => {
+  router.get('/admin/notifications', requireAdmin, async (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    await hydrateUsersFromSupabase();
+    await hydrateCirculationStateFromSupabase();
     syncOverdueAndLoanNotifications();
     const notifications = db
       .prepare(
@@ -3365,7 +3507,7 @@ export function registerApiRoutes(app: express.Application): void {
     res.json({ notifications });
   });
 
-  router.post('/admin/notifications/broadcast', requireAdmin, (req: Request, res: Response) => {
+  router.post('/admin/notifications/broadcast', requireAdmin, async (req: Request, res: Response) => {
     const { user_id, title, message } = req.body ?? {};
     if (typeof title !== 'string' || !title.trim() || typeof message !== 'string' || !message.trim()) {
       res.status(400).json({ error: 'Judul dan pesan notifikasi wajib diisi.' });
@@ -3387,6 +3529,7 @@ export function registerApiRoutes(app: express.Application): void {
         createNotification(u.id, null, 'admin_message', title.trim(), message.trim());
       }
     }
+    await pushCirculationStateToSupabase();
     res.status(201).json({ ok: true });
   });
 
