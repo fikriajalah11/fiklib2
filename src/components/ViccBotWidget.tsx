@@ -30,6 +30,8 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   referencedCollections?: ReferencedCollection[];
+  isError?: boolean;
+  retryText?: string;
   createdAt: string;
 }
 
@@ -65,7 +67,17 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
       const saved = sessionStorage.getItem('fiklib_viccbot_messages');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const cleaned = parsed.filter(
+            (m: ChatMessage) =>
+              m &&
+              !m.isError &&
+              typeof m.id === 'string' &&
+              !m.id.startsWith('bot-err-') &&
+              !m.id.startsWith('bot-net-')
+          );
+          if (cleaned.length > 0) return cleaned;
+        }
       }
     } catch {
       // ignore storage errors
@@ -78,7 +90,8 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem('fiklib_viccbot_messages', JSON.stringify(messages.slice(-24)));
+      const persistable = messages.filter((m) => !m.isError).slice(-24);
+      sessionStorage.setItem('fiklib_viccbot_messages', JSON.stringify(persistable));
     } catch {
       // ignore storage quota
     }
@@ -97,25 +110,34 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
     }
   }, [isOpen]);
 
-  const sendMessage = async (rawText: string) => {
+  const sendMessage = async (rawText: string, options?: { skipUserAppend?: boolean }) => {
     const trimmed = rawText.trim();
     if (!trimmed || sending) return;
 
-    const userMsg: ChatMessage = {
-      id: `usr-${Date.now()}`,
-      role: 'user',
-      text: trimmed,
-      createdAt: new Date().toISOString(),
-    };
+    const baseMessages = options?.skipUserAppend
+      ? messages.filter((m) => !m.isError)
+      : [
+          ...messages.filter((m) => !m.isError),
+          {
+            id: `usr-${Date.now()}`,
+            role: 'user' as const,
+            text: trimmed,
+            createdAt: new Date().toISOString(),
+          },
+        ];
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    setInput('');
+    setMessages(baseMessages);
+    if (!options?.skipUserAppend) {
+      setInput('');
+    }
     setSending(true);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+
     try {
-      const historyPayload = nextHistory
-        .filter((m) => m.id !== 'welcome-viccbot')
+      const historyPayload = baseMessages
+        .filter((m) => m.id !== 'welcome-viccbot' && !m.isError)
         .slice(-10)
         .map((m) => ({
           role: m.role,
@@ -124,9 +146,10 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
 
       const res = await apiFetch('/api/viccbot/chat', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           message: trimmed,
-          history: historyPayload.slice(0, -1),
+          history: options?.skipUserAppend ? historyPayload.slice(0, -1) : historyPayload.slice(0, -1),
         }),
       });
 
@@ -136,6 +159,8 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
           id: `bot-err-${Date.now()}`,
           role: 'assistant',
           text: data.error || 'Maaf, ViccBot sedang mengalami kendala sebentar. Coba kirim ulang ya.',
+          isError: true,
+          retryText: trimmed,
           createdAt: new Date().toISOString(),
         };
         setMessages((prev) => [...prev, errMsg]);
@@ -153,17 +178,23 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
       };
       setMessages((prev) => [...prev, botMsg]);
       announce('ViccBot telah membalas pertanyaan Anda.');
-    } catch {
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
       setMessages((prev) => [
         ...prev,
         {
           id: `bot-net-${Date.now()}`,
           role: 'assistant',
-          text: 'Koneksi ke layanan ViccBot sedang terganggu. Silakan coba lagi beberapa saat lagi.',
+          text: isAbort
+            ? 'Waktu tunggu balasan ViccBot habis. Silakan tekan Coba Lagi.'
+            : 'Koneksi ke layanan ViccBot sedang terganggu. Silakan tekan Coba Lagi beberapa saat lagi.',
+          isError: true,
+          retryText: trimmed,
           createdAt: new Date().toISOString(),
         },
       ]);
     } finally {
+      window.clearTimeout(timeoutId);
       setSending(false);
     }
   };
@@ -277,12 +308,25 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
                     className={`max-w-[88%] rounded-xl px-3.5 py-2.5 text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
                       isUser
                         ? 'bg-[var(--fl-accent-dark)] text-[var(--fl-btn-fg)]'
-                        : 'bg-[var(--fl-surface)] border border-[var(--fl-border)] text-[var(--fl-ink)]'
+                        : msg.isError
+                          ? 'bg-[var(--fl-err-bg)] border border-[var(--fl-err-border)] text-[var(--fl-err-fg)]'
+                          : 'bg-[var(--fl-surface)] border border-[var(--fl-border)] text-[var(--fl-ink)]'
                     }`}
                   >
                     {msg.text}
 
-                    {!isUser && ttsSupported ? (
+                    {msg.isError && msg.retryText ? (
+                      <div className="mt-2 pt-1.5 border-t border-[var(--fl-err-border)] flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void sendMessage(msg.retryText!, { skipUserAppend: true })}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold underline hover:opacity-80"
+                        >
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                          Coba Lagi
+                        </button>
+                      </div>
+                    ) : !isUser && ttsSupported ? (
                       <div className="mt-2 pt-1.5 border-t border-[var(--fl-border)] flex justify-end">
                         <button
                           type="button"
@@ -318,7 +362,7 @@ export function ViccBotWidget({ onOpenDetail }: ViccBotWidgetProps) {
                             <p className="text-[11px] text-[var(--fl-ink-muted)]">
                               {col.collection_mode === 'physical'
                                 ? `Stok ${col.stock_available}/${col.stock_total} · ${col.shelf_location}`
-                                : 'Dokumen Digital PDF Tersedia'}
+                                : 'Dokumen Digital PDF (Baca Daring)'}
                             </p>
                           </div>
                           <BookOpen

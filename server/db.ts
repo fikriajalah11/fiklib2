@@ -652,7 +652,7 @@ function ensureSeededCollectionPdfs(now: string): void {
   );
   const updateCol = db.prepare(
     `UPDATE collections
-     SET pdf_filename = ?, pdf_original_name = ?, pdf_size = ?, allow_download = 1, updated_at = ?
+     SET pdf_filename = ?, pdf_original_name = ?, pdf_size = ?, allow_download = 0, updated_at = ?
      WHERE id = ?`
   );
 
@@ -665,7 +665,7 @@ function ensureSeededCollectionPdfs(now: string): void {
     const isValid = ensurePdfExistsCheck(targetPath);
 
     // Upgrade legacy 1-page seeded PDFs (< 2300 bytes) or missing physical book PDFs to full multi-page PDFs
-    if (!isValid || currentSize < 2300 || !row.pdf_filename || !row.allow_download) {
+    if (!isValid || currentSize < 2300 || !row.pdf_filename) {
       const authors = (getAuthors.all(row.id) as { name: string }[]).map((a) => a.name);
       const newSize = writeSamplePdfFile(targetPath, {
         id: row.id,

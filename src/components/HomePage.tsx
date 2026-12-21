@@ -4,7 +4,7 @@ import {
   BookMarked,
   BookOpen,
   CalendarClock,
-  Download,
+  Eye,
   FileText,
   Headphones,
   Search,
@@ -188,9 +188,9 @@ export function HomePage({
               </p>
             </div>
             <div className="bg-[var(--fl-surface)]/95 border border-[var(--fl-border)] rounded-xl px-5 py-4">
-              <p className="text-xs font-medium text-[var(--fl-accent-text)]">Peminjaman & Unduhan</p>
+              <p className="text-xs font-medium text-[var(--fl-accent-text)]">Peminjaman Fisik</p>
               <p className="text-2xl sm:text-3xl font-bold text-[var(--fl-ink)] mt-1 tabular-nums">
-                {stats ? (stats.totalLoans + stats.totalDownloads).toLocaleString('id-ID') : '—'}
+                {stats ? stats.totalLoans.toLocaleString('id-ID') : '—'}
               </p>
             </div>
           </div>
@@ -329,7 +329,7 @@ export function HomePage({
                     Koleksi Populer
                   </h2>
                   <p className="text-sm text-[var(--fl-ink-muted)] mt-0.5">
-                    Karya dengan tingkat peminjaman dan unduhan tertinggi.
+                    Karya dengan tingkat peminjaman dan pembaca tertinggi.
                   </p>
                 </div>
               </div>
@@ -366,8 +366,8 @@ export function HomePage({
                             </>
                           ) : (
                             <>
-                              <Download className="w-3.5 h-3.5 text-[var(--fl-accent-text)]" />
-                              {item.downloads_count} unduhan
+                              <Eye className="w-3.5 h-3.5 text-[var(--fl-accent-text)]" />
+                              {item.views_count} dibaca
                             </>
                           )}
                         </span>
@@ -487,7 +487,7 @@ export function HomePage({
                 <h3 className="text-sm font-semibold text-[var(--fl-ink)]">Koleksi Fisik & Digital</h3>
                 <p className="text-xs text-[var(--fl-ink-muted)] leading-relaxed">
                   Pemisahan tegas antara buku fisik di rak yang dapat dipinjam dengan dokumen digital
-                  untuk dibaca atau diunduh.
+                  untuk dibaca secara daring.
                 </p>
               </div>
             </div>

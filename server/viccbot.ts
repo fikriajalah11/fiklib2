@@ -2,10 +2,132 @@ import { GoogleGenAI } from '@google/genai';
 import { getRichCollectionSections } from './collectionContent.ts';
 import { db } from './db.ts';
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    const err = new Error('GEMINI_API_KEY belum tersedia pada konfigurasi server.');
+    (err as Error & { status?: number }).status = 500;
+    throw err;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: { 'User-Agent': 'aistudio-build' },
+      timeout: 22000,
+    },
+  });
+}
+
+function extractInteractionText(interaction: {
+  output_text?: string;
+  steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+}): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  if (Array.isArray(interaction.steps)) {
+    const parts: string[] = [];
+    for (const step of interaction.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const block of step.content) {
+          if (block?.type === 'text' && typeof block.text === 'string') {
+            parts.push(block.text);
+          }
+        }
+      }
+    }
+    const joined = parts.join('').trim();
+    if (joined) return joined;
+  }
+  return '';
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return (
+    msg.includes('rate limit') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('fetch failed') ||
+    msg.includes('overloaded') ||
+    msg.includes('unavailable') ||
+    msg.includes('econnreset')
+  );
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${ms}ms`);
+      (err as Error & { status?: number }).status = 504;
+      reject(err);
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function generateViccBotReply(
+  ai: GoogleGenAI,
+  input: string,
+  systemInstruction: string
+): Promise<string> {
+  const attempts: Array<{ model: string; thinkingLevel: 'minimal'; timeoutMs: number }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 14000 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 14000 },
+    { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 18000 },
+  ];
+
+  let lastError: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: attempt.model,
+          input,
+          system_instruction: systemInstruction,
+          generation_config: {
+            thinking_level: attempt.thinkingLevel,
+          },
+          store: false,
+        }),
+        attempt.timeoutMs,
+        attempt.model
+      );
+      const text = extractInteractionText(
+        interaction as {
+          output_text?: string;
+          steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+        }
+      );
+      if (text) return text;
+      lastError = new Error('Model mengembalikan respons kosong.');
+    } catch (err) {
+      lastError = err;
+      if (!isRetryableGeminiError(err) || i === attempts.length - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250 * (i + 1)));
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('ViccBot belum dapat memproses jawaban saat ini.');
+}
 
 export interface ViccBotHistoryTurn {
   role: 'user' | 'assistant';
@@ -130,7 +252,7 @@ function searchRelevantCollections(message: string) {
   });
 
   scored.sort((a, b) => b.totalScore - a.totalScore);
-  return scored.slice(0, 12).map((s) => s.hydrated);
+  return scored.slice(0, 8).map((s) => s.hydrated);
 }
 
 export async function runViccBotChat(params: {
@@ -138,9 +260,7 @@ export async function runViccBotChat(params: {
   history?: ViccBotHistoryTurn[];
   user?: { id: string; name: string; role: string; email: string } | null;
 }): Promise<{ reply: string; referencedCollections: ViccBotReferencedCollection[] }> {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY belum tersedia pada konfigurasi server.');
-  }
+  const ai = getGeminiClient();
 
   const relevantCatalog = searchRelevantCollections(params.message);
   const policy = db.prepare('SELECT * FROM loan_settings WHERE id = 1').get() as
@@ -228,19 +348,7 @@ Jawab ringkas, jelas, terstruktur rapi, tidak bertele-tele, dan langsung menjawa
           .join('\n')}\n\nPesan terbaru pengguna:\n${params.message.trim()}`
       : params.message.trim();
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: historyTranscript,
-    system_instruction: systemInstruction,
-    generation_config: {
-      thinking_level: 'low',
-    },
-    store: false,
-  });
-
-  const reply =
-    interaction.output_text?.trim() ||
-    'Maaf, ViccBot belum dapat memproses jawaban saat ini. Coba ulangi pertanyaan Anda ya.';
+  const reply = await generateViccBotReply(ai, historyTranscript, systemInstruction);
 
   // Extract any referenced real collection IDs from reply OR top matches if reply mentions them
   const referencedIds = new Set<string>();
@@ -264,7 +372,7 @@ Jawab ringkas, jelas, terstruktur rapi, tidak bertele-tele, dan langsung menjawa
       stock_total: c.stock_total,
       shelf_location: c.shelf_location,
       classification_number: c.classification_number,
-      allow_download: Boolean(c.allow_download),
+      allow_download: false,
     }));
 
   return { reply, referencedCollections };

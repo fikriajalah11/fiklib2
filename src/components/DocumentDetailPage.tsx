@@ -1103,7 +1103,7 @@ export function DocumentDetailPage({
               </div>
             </div>
             <iframe
-              src={previewUrl}
+              src={`${previewUrl}#toolbar=0&navpanes=0`}
               title={`Pratinjau ${item.dc_title}`}
               className="w-full flex-1 bg-[var(--fl-surface-alt)]"
             />

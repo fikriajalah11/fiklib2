@@ -2112,7 +2112,7 @@ export function registerApiRoutes(app: express.Application): void {
 
     const byType = db
       .prepare(
-        `SELECT dc_type AS type, COUNT(*) AS count, COALESCE(SUM(downloads_count), 0) AS downloads, COALESCE(SUM(loans_count), 0) AS loans
+        `SELECT dc_type AS type, COUNT(*) AS count, COALESCE(SUM(downloads_count), 0) AS downloads, COALESCE(SUM(loans_count), 0) AS loans, COALESCE(SUM(views_count), 0) AS views
          FROM collections
          GROUP BY dc_type
          ORDER BY count DESC`
@@ -2216,10 +2216,7 @@ export function registerApiRoutes(app: express.Application): void {
         collectionMode === 'physical' && (body.is_borrowable === 'true' || body.is_borrowable === true || body.is_borrowable === '1')
           ? 1
           : 0;
-      const allowDownload =
-        collectionMode === 'digital' && body.allow_download !== 'false' && body.allow_download !== false
-          ? 1
-          : 0;
+      const allowDownload = 0;
 
       const id = generateCollectionId(year, collectionMode);
       const now = new Date().toISOString();
@@ -2370,14 +2367,7 @@ export function registerApiRoutes(app: express.Application): void {
               : 0
             : existing.is_borrowable
           : 0;
-      const allowDownload =
-        collectionMode === 'digital'
-          ? body.allow_download !== undefined
-            ? body.allow_download === 'true' || body.allow_download === true || body.allow_download === '1'
-              ? 1
-              : 0
-            : existing.allow_download
-          : 0;
+      const allowDownload = 0;
 
       const authorIds = body.authorIds !== undefined ? parseIdArray(body.authorIds) : null;
       const subjectIds = body.subjectIds !== undefined ? parseIdArray(body.subjectIds) : null;
@@ -4809,8 +4799,44 @@ export function registerApiRoutes(app: express.Application): void {
       res.json(result);
     } catch (err) {
       console.error('ViccBot chat error:', err);
-      const errMsg = err instanceof Error ? err.message : 'ViccBot sedang mengalami gangguan.';
-      res.status(502).json({ error: errMsg });
+      const rawStatus =
+        (err as { status?: number; code?: number })?.status ??
+        (err as { code?: number })?.code ??
+        0;
+      const rawMsg = err instanceof Error ? err.message : '';
+      const lower = rawMsg.toLowerCase();
+
+      if (lower.includes('gemini_api_key belum tersedia')) {
+        res.status(500).json({ error: 'Konfigurasi layanan AI belum tersedia di server.' });
+        return;
+      }
+      if (rawStatus === 429 || lower.includes('rate limit') || lower.includes('resource_exhausted')) {
+        res.status(429).json({
+          error:
+            'Layanan ViccBot sedang menerima banyak permintaan. Mohon tunggu sebentar lalu kirim ulang ya.',
+        });
+        return;
+      }
+      if (
+        rawStatus === 403 ||
+        rawStatus === 401 ||
+        lower.includes('api_key_invalid') ||
+        lower.includes('permission_denied')
+      ) {
+        res.status(502).json({
+          error: 'Akses layanan AI sedang tidak dapat digunakan. Silakan periksa konfigurasi API key.',
+        });
+        return;
+      }
+      if (lower.includes('timeout') || lower.includes('timed out') || rawStatus === 504) {
+        res.status(504).json({
+          error: 'Waktu tunggu balasan ViccBot habis. Silakan kirim ulang pertanyaan Anda.',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: 'Maaf, ViccBot sedang mengalami kendala sebentar. Silakan kirim ulang pertanyaan Anda.',
+      });
     }
   });
 

@@ -86,7 +86,7 @@ interface AdminOverviewData {
   totalUsers: number;
   totalAuthors: number;
   totalSubjects: number;
-  byType: { type: string; count: number; downloads: number; loans: number }[];
+  byType: { type: string; count: number; downloads: number; loans: number; views?: number }[];
   topDownloaded: {
     id: string;
     dc_title: string;
@@ -1257,7 +1257,7 @@ export function AdminDashboard({
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-semibold text-[var(--fl-ink)]">{entry.type}</span>
                         <span className="text-[var(--fl-ink-muted)] tabular-nums">
-                          {entry.count} koleksi · {entry.downloads} unduhan · {entry.loans} pinjaman
+                          {entry.count} koleksi · {entry.views ?? 0} dibaca · {entry.loans} pinjaman
                         </span>
                       </div>
                       <div className="h-2 bg-[var(--fl-surface-alt)] rounded-full overflow-hidden">
@@ -1277,7 +1277,7 @@ export function AdminDashboard({
                     Koleksi Paling Banyak Diakses / Dipinjam
                   </h2>
                   <span className="text-xs text-[var(--fl-ink-muted)] tabular-nums">
-                    {overview.totals.totalDownloads} total unduhan
+                    {overview.totals.totalViews} total dibaca
                   </span>
                 </div>
                 <div className="divide-y divide-[var(--fl-border)]">
@@ -1302,7 +1302,7 @@ export function AdminDashboard({
                       <span className="text-xs font-bold text-[var(--fl-accent-text)] tabular-nums shrink-0">
                         {doc.collection_mode === 'physical'
                           ? `${doc.loans_count} pinjam`
-                          : `${doc.downloads_count} unduh`}
+                          : `${doc.views_count} dibaca`}
                       </span>
                     </div>
                   ))}
@@ -1407,7 +1407,7 @@ export function AdminDashboard({
                       <td className="py-3.5 px-4 text-right font-mono text-xs tabular-nums text-[var(--fl-ink)]">
                         {item.collection_mode === 'physical'
                           ? `${item.loans_count}x pinjam`
-                          : `${item.downloads_count}x unduh`}
+                          : `${item.views_count}x dibaca`}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
@@ -1963,7 +1963,7 @@ export function AdminDashboard({
                         </button>
                       </td>
                       <td className="py-3.5 px-4 text-right text-xs text-[var(--fl-ink-muted)] tabular-nums">
-                        {u.active_loans_count ?? 0} pinjam · {u.download_count ?? 0} unduh
+                        {u.active_loans_count ?? 0} pinjam aktif
                       </td>
                     </tr>
                   );
@@ -2703,7 +2703,7 @@ export function AdminDashboard({
                     <tr className="border-b border-[var(--fl-border)] text-[var(--fl-ink-muted)]">
                       <th className="py-2.5 px-4">Kategori</th>
                       <th className="py-2.5 px-4 text-right">Total</th>
-                      <th className="py-2.5 px-4 text-right">Unduhan</th>
+                      <th className="py-2.5 px-4 text-right">Dibaca</th>
                       <th className="py-2.5 px-4 text-right">Pinjaman</th>
                     </tr>
                   </thead>
@@ -2713,7 +2713,7 @@ export function AdminDashboard({
                         <td className="py-2.5 px-4 font-semibold text-[var(--fl-ink)]">{row.type}</td>
                         <td className="py-2.5 px-4 text-right tabular-nums text-[var(--fl-ink)]">{row.total_docs}</td>
                         <td className="py-2.5 px-4 text-right tabular-nums text-[var(--fl-accent-text)] font-semibold">
-                          {row.total_downloads}
+                          {row.total_views}
                         </td>
                         <td className="py-2.5 px-4 text-right tabular-nums text-[var(--fl-ink)] font-semibold">
                           {row.total_loans}
@@ -2733,7 +2733,7 @@ export function AdminDashboard({
                     <tr className="border-b border-[var(--fl-border)] text-[var(--fl-ink-muted)]">
                       <th className="py-2.5 px-4">Tahun</th>
                       <th className="py-2.5 px-4 text-right">Koleksi</th>
-                      <th className="py-2.5 px-4 text-right">Unduhan</th>
+                      <th className="py-2.5 px-4 text-right">Dibaca</th>
                       <th className="py-2.5 px-4 text-right">Pinjaman</th>
                     </tr>
                   </thead>
@@ -2745,7 +2745,7 @@ export function AdminDashboard({
                         </td>
                         <td className="py-2.5 px-4 text-right tabular-nums text-[var(--fl-ink)]">{row.total_docs}</td>
                         <td className="py-2.5 px-4 text-right tabular-nums text-[var(--fl-accent-text)] font-semibold">
-                          {row.total_downloads}
+                          {row.total_views}
                         </td>
                         <td className="py-2.5 px-4 text-right tabular-nums text-[var(--fl-ink)] font-semibold">
                           {row.total_loans}
@@ -3386,7 +3386,7 @@ export function AdminDashboard({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <iframe src={previewPdfUrl} title={previewTitle} className="w-full flex-1 bg-[var(--fl-surface-alt)]" />
+            <iframe src={`${previewPdfUrl}#toolbar=0&navpanes=0`} title={previewTitle} className="w-full flex-1 bg-[var(--fl-surface-alt)]" />
           </div>
         </div>
       ) : null}

@@ -1109,7 +1109,7 @@ export function AudioLibraryPage({ onOpenDetail, onOpenAuth }: AudioLibraryPageP
               </div>
             </div>
             <iframe
-              src={previewDoc.url}
+              src={`${previewDoc.url}#toolbar=0&navpanes=0`}
               title={`Pratinjau ${previewDoc.title}`}
               className="w-full flex-1 bg-[var(--fl-surface-alt)]"
             />
